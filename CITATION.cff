@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+title: "QEDCheck: Deterministic Pre-flight Verification for Empirical Scientific Artifacts"
+message: "If you use qedcheck in your research or editorial workflow, please cite it as below."
+type: software
+authors:
+  - name: "qedcheck contributors"
+version: 0.1.0
+date-released: "2026-12-21"
+license: MIT
+repository-code: "https://github.com/qedcheck/qedcheck"
+keywords:
+  - qedcheck
+  - reproducibility
+  - grim
+  - statcheck
+  - lean4
+  - smt

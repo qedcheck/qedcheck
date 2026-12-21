@@ -1,0 +1,8 @@
+include LICENSE README.md CHANGELOG.md CITATION.cff pyproject.toml
+recursive-include src/qedcheck *.py *.lean
+prune tests
+prune .agents
+prune build
+prune dist
+global-exclude *.py[cod]
+global-exclude .env*

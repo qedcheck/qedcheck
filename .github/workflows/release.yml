@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          python -m twine check --strict dist/*
+
+      - name: Verify clean distribution archive contents
+        run: |
+          python - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import tarfile, zipfile
+
+          dist = Path("dist")
+          whls, sdists = list(dist.glob("*.whl")), list(dist.glob("*.tar.gz"))
+          assert len(whls) == len(sdists) == 1
+          deny = {".agents", ".git", "tests", "build", "__pycache__", ".pytest_cache", ".venv"}
+          with zipfile.ZipFile(whls[0]) as z:
+              names = z.namelist()
+              assert "qedcheck/core/QEDCheckCore.lean" in names
+              for n in names:
+                  assert not deny.intersection(PurePosixPath(n).parts), n
+          with tarfile.open(sdists[0], "r:gz") as t:
+              for m in t.getmembers():
+                  assert not deny.intersection(PurePosixPath(m.name).parts), m.name
+          print("Clean dist verification passed")
+          PY
+
+      - name: Smoke-test wheel in isolated zero-dep venv
+        run: |
+          python -m venv /tmp/smoke-venv
+          /tmp/smoke-venv/bin/python -m pip install --no-deps dist/*.whl
+          /tmp/smoke-venv/bin/qedcheck --version
+          /tmp/smoke-venv/bin/qedcheck list-packs
+          /tmp/smoke-venv/bin/qedcheck check examples/demo/stats.tex --exit-zero
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+
+  publish-pypi:
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/qedcheck
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1

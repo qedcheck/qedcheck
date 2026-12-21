@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qedcheck"
+version = "0.1.0"
+description = "Deterministic, local pre-flight verification and evidence bundles for scientific papers"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["qedcheck", "reproducibility", "lean4", "smt", "latex", "bibtex", "grim", "statcheck"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Homepage = "https://github.com/qedcheck/qedcheck"
+Repository = "https://github.com/qedcheck/qedcheck"
+Issues = "https://github.com/qedcheck/qedcheck/issues"
+Changelog = "https://github.com/qedcheck/qedcheck/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+bio = ["openpyxl>=3.1"]
+fetch = ["certifi>=2023.7"]
+formal = ["z3-solver>=4.12"]
+pdf = ["pdfplumber>=0.11"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+qedcheck = "qedcheck.cli:main"
+
+[project.entry-points."qedcheck.probes"]
+bio_ooxml_jats_pdb = "qedcheck.probes.bio_ooxml_jats_pdb:BioOoxmlJatsPdbProbePack"
+arxiv_tex_math = "qedcheck.probes.arxiv_tex_math:ArxivTexMathProbePack"
+pdf_forensics = "qedcheck.probes.pdf_forensics:PdfForensicsProbePack"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["qedcheck", "qedcheck.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+qedcheck = ["core/QEDCheckCore.lean"]

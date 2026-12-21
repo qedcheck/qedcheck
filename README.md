@@ -1,0 +1,133 @@
+# QEDCheck
+
+**Check the arithmetic, statistics, tables, and citations behind scientific papers — locally, deterministically, with zero LLM calls.**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+
+Formal theorem provers verify that conclusions follow from premises. **`QEDCheck` checks whether the empirical numbers in your manuscript actually match its tables, denominators, formulas, and citations.**
+
+- Pure-Python stdlib core (`pip install .` runs with zero third-party dependencies).
+- Local-only for all verification commands (network access occurs only when you explicitly run `fetch` or `fetch-citations`; zero telemetry).
+- Emits standalone, content-addressed verification bundles (`verify.py`) with optional offline `Lean 4 + Z3 + cvc5` proof replay.
+
+---
+
+## 30-Second Quickstart
+
+```bash
+# Install directly from GitHub (or `pip install qedcheck` / `uvx qedcheck` once on PyPI)
+pip install "git+https://github.com/qedcheck/qedcheck.git@v0.1.0"
+
+# Or clone and run the bundled demo manuscript
+git clone https://github.com/qedcheck/qedcheck.git
+cd qedcheck
+pip install .
+qedcheck check examples/demo/stats.tex
+```
+
+Example terminal output on `examples/demo/stats.tex` (containing a denominator mismatch `91.49%` under `N = 52`, a mean GRIM mismatch, a Statcheck p-value conflict, and a table total mismatch):
+
+```text
+qedcheck 0.1.0 - 1 file(s) inspected (arxiv_tex_math) in 0.01s
+
+  x stats.tex:L3@27:29  [GRIM_RATE_INCONSISTENCY]  Reported 91.49% with declared N=52 has no integer numerator (nearest: 47/52=90.38%, 48/52=92.31%)
+  x stats.tex:L4@19:21  [GRIM_MEAN_INCONSISTENCY]  Mean 3.45 has no integer sum for N=12 (tolerance +/-1/200)
+  x stats.tex:L4@43:65  [STATCHECK_PVALUE_INCONSISTENCY]  t(18.0)=2.1, p = 0.001 conflicts with recomputed p in [0.04917, 0.05079]
+  x stats.tex:L11@10:14  [TABLE_MARGINAL_SUM_DISCREPANCY]  Recomputed sum 30 differs from reported 35 (tol +/-1.5)
+
+Status: DISCREPANCY (4 discrepancy(s), 2 obligation(s), formal replay: not run)
+```
+
+Change `N = 52` to `N = 47` (`43 / 47 = 91.49%`), and the rate-GRIM finding disappears immediately.
+
+### Reproduce the Built-in Public Benchmark
+
+```bash
+python examples/reproduce_public_benchmark.py --mode offline
+```
+
+| Case | Detection | Discrepancies | Obligations | Key Coverage |
+| --- | --- | ---: | ---: | --- |
+| `01_positive_verified_control` | `automatic+user-declared` | 0 | 0 | Clean `.tex` (`N=47, 91.49%`), `.bib`, `.ipynb`, `claims.json` |
+| `02_cross_artifact_table_and_code_drift` | `user-declared` | 3 | 3 | Abstract vs `booktabs` table and `.tex` vs `.py` drift via `claims.json` |
+| `03_citation_and_arxiv_hygiene` | `automatic` | 10 | 0 | Unresolved `(?)`, arXiv sequence overflow, pre-1991 arXiv, duplicate `.bib`, retracted DOI |
+| `04_grim_statcheck_and_pm_table` | `automatic` | 4 | 2 | Rate-GRIM (`N=52, 91.49%`), mean GRIM (`N=12, 3.45`), `mean +/- sd` table sum, Statcheck |
+| `05_vector_plot_zero_residual` | `automatic` | 1 | 0 | Simulation scatter markers vs analytical curve zero-residual check |
+
+---
+
+## Exit Codes & Outcomes
+
+`qedcheck check` separates four explicit outcomes so uninspected files are never reported as passing:
+
+| Status | Exit Code | Meaning |
+| --- | :---: | --- |
+| `PASS` | `0` | Supported files inspected with zero discrepancies |
+| `DISCREPANCY` | `1` | One or more arithmetic, statistical, or citation discrepancies found (`--exit-zero` forces `0`) |
+| `NOT_ANALYZED` | `2` | No supported artifact found (e.g., raw `.pdf` without `qedcheck[pdf]` installed; always exits `2`) |
+| `TOOL_ERROR` | `2` | Missing input, invalid arguments, unsafe path, or integrity failure (always exits `2`) |
+
+---
+
+## What It Checks
+
+- **LaTeX, CSV & Citations (`arxiv_tex_math`, pure stdlib)**
+  - **Automatic**: Percentage rate-GRIM (`k/N = pct%`), mean GRIM, integer-parity GRIMMER SD, Statcheck (`t`, `F`, `chi2`), table marginal sums / averages / percentage totals, regression `beta/SE = t` & 95% CI bounds, DOI syntax / 404 / retraction checks, BibTeX duplicates & unresolved cites, arXiv ID overflow & pre-1991 anachronisms, dBm addition, empty intervals, literal zero denominators, divergent `2F1(..., 1)`.
+  - **User-declared (`claims.json`)**: Cross-file numeric relations (`.tex` vs `.py` vs `.ipynb` vs `.csv`) verified against exact file SHA-256 byte locators.
+- **PDF Forensics (`pdf_forensics`, optional `[pdf]` extra: `pip install ".[pdf]"`)**
+  - Extracts PDF text and tables, runs citation, arXiv, GRIM, rate-GRIM, GRIMMER, regression/CI, and Statcheck rules, plus vector-plot marker-vs-curve zero-residual checks.
+- **Supplementary Workbooks, JATS & Structural Biology (`bio_ooxml_jats_pdb`, optional `[bio]` extra: `pip install ".[bio]"`)**
+  - `.xlsx` formula-cache conflicts, aligned sparse differences, and formula-linked duplicates; PMC JATS XML cross-checks; Crossref revision/erratum metadata; RCSB PDB/EMDB/wwPDB validation checks.
+- **Optional Standalone Evidence Bundles (`--bundle ./audit.bundle`)**
+  - Copies inspected source files into `raw_files/` alongside `REPORT.md`, `MANIFEST.json`, SMT2 obligations, Lean 4 proof sources, and `verify.py` (do not upload bundles containing unpublished drafts to public CI artifacts). Running `python ./audit.bundle/verify.py` verifies SHA-256 bindings and Farkas certificates locally; `--docker` runs `Lean 4 + Z3 + cvc5` replay when a formal solver image is available.
+
+*Scope note: Findings report verifiable discrepancies under declared check rules and available evidence. They require human review, do not determine author intent, and a passing check does not establish scientific correctness.*
+
+---
+
+## GitHub Actions (Read-Only Summary by Default)
+
+Point `input-path` at your manuscript folder (avoid passing the full repository root if it contains unrelated files):
+
+```yaml
+permissions:
+  contents: read
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: qedcheck/qedcheck@v0.1.0
+    with:
+      input-path: "paper"
+      extract-pdf: "auto"
+      fail-on-discrepancy: "false"
+```
+
+Set `fail-on-discrepancy: "true"` once you have verified the summary output on your repository.
+
+---
+
+## CLI Reference
+
+```bash
+qedcheck --version
+qedcheck check <file-or-dir> [--json] [--bundle out.bundle] [--extract-pdf auto|true|false] [--exit-zero]
+qedcheck list-packs
+qedcheck fetch-citations --bib refs.bib --out citations_metadata.json
+qedcheck extract-pdf --input paper.pdf --out sealed_dir/
+qedcheck ingest --input paper_dir/ --out sealed_dir/ [--extract-pdf]
+qedcheck probe --corpus sealed_dir/ --packs auto|all|<id> [--out probe.json]
+qedcheck certify --corpus sealed_dir/ --packs auto|all|<id> --out bundle_dir/ [--docker]
+qedcheck check-pack --pack module:Class
+```
+
+---
+
+## Extend & Contribute
+
+- Write a domain `ProbePack` in plain Python (no Lean 4 or SMT2 required): [docs/WRITING_A_PROBE_PACK.md](docs/WRITING_A_PROBE_PACK.md) · [examples/minimal_community_pack/pack.py](examples/minimal_community_pack/pack.py)
+- Contributing & false-positive reports: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

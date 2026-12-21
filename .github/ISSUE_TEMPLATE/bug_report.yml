@@ -1,0 +1,26 @@
+name: Bug Report
+description: Report a crash, installation issue, or unexpected CLI/Action behavior
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version & Environment
+      placeholder: e.g., qedcheck 0.1.0, Python 3.12, Windows/macOS/Linux
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command & Output
+      description: Exact command run and terminal output (omit private paths or unpublished text).
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true

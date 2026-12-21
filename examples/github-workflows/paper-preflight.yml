@@ -1,0 +1,23 @@
+name: Paper Pre-flight Check
+
+on:
+  push:
+    paths: ["paper/**/*.tex", "paper/**/*.bib", "paper/**/*.csv", "paper/**/*.pdf", "paper/**/*.xlsx", "paper/**/claims.json"]
+  pull_request:
+    paths: ["paper/**/*.tex", "paper/**/*.bib", "paper/**/*.csv", "paper/**/*.pdf", "paper/**/*.xlsx", "paper/**/claims.json"]
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run qedcheck Pre-flight Check
+        uses: qedcheck/qedcheck@v0.1.0
+        with:
+          input-path: "paper"
+          packs: "auto"
+          extract-pdf: "auto"
+          fail-on-discrepancy: "false"
