@@ -13,16 +13,26 @@ from .table_stats_checks import _GRIM_N_HDR_RE, _atom_hash, _dec_places, _parse_
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _EXCL_RE = re.compile(
     r"\b(?:weighted|adjusted|pooled|meta|change|delta|increase|decrease|reduction|improvement|"
-    r"drop|gain|ci|confidence|mean|average|avg|std|sd|se|sem|median|iqr|accuracy|f1|auc|bleu|rouge)\b|±|\\pm",
+    r"drop|gain|ci|confidence|mean|average|avg|std|sd|se|sem|median|iqr|accuracy|f1|auc|auroc|"
+    r"bleu|rouge|recall|precision|ndcg|mrr|nominal|alpha|type[\s-]*i|fpr|fdr|within|agree|"
+    r"recovers?|recovery|spread|threshold|upper\s+limit|lower\s+limit|clopper|bound|interval|"
+    r"bootstrap)\b|pass@\d+|hit@\d+|±|\\pm",
     re.I,
 )
-_N_PAT = r"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{\s*[Nn]\s*\}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{1,4})|\bof\s+(?P<n2>\d{1,4})\s+(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b)"
-_PCT_PAT = r"(?P<pct>\d{1,2}\.\d{1,4})\s*(?:\\?%)"
-_MID = r"(?P<mid>[^;\n]{0,48}?)"
+_TBL_EXCL_RE = re.compile(r"\brate\b", re.I)
+_VS_RE = re.compile(r"\b(?:vs\.?|versus)\b", re.I)
+_THRESH_PFX_RE = re.compile(r"(?:\b(?:exceeds?|exceeding|below|above|under|over|at\s+least|at\s+most|span|spans?|spanning)\b|[<>]=?|\\(?:ge|le|geq|leq|geqslant|leqslant))\s*(?:\\textbf\{|\$)?\s*$", re.I)
+_EXPLICIT_FRAC_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*\(\s*(?:\\texttt\s*\{\s*|\$)?\d+\s*/\s*\d+")
+_RANGE_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*(?:--|[\u2013\u2014]|\bto\b)\s*(?:\$|\d)")
+_N_PAT = r"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{\s*[Nn]\s*\}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{1,4})(?![\d,]|\\[,;! ]|\{\s*,\s*\}\d)|\bof\s+(?P<n2>\d{1,4})(?![\d,]|\\[,;! ]|\{\s*,\s*\}\d)\s+(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b)"
+_PCT_PAT = r"(?<!\[)(?P<pct>\d{1,2}\.\d{1,4})\s*(?:\\?%)"
+_MID_NP = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:\[\]\n]){0,48}?)"
+_MID_PN = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:,.\[\]\n]){0,32}?)"
 _RATE_PROSE_RES = (
-    re.compile(rf"{_N_PAT}{_MID}{_PCT_PAT}"),
-    re.compile(rf"{_PCT_PAT}{_MID}{_N_PAT}"),
+    re.compile(rf"{_N_PAT}{_MID_NP}{_PCT_PAT}"),
+    re.compile(rf"{_PCT_PAT}{_MID_PN}{_N_PAT}"),
 )
+_SUBGROUP_SHARE_RE = re.compile(r"^\(\s*\$?\s*[Nn]\s*=\s*\d+\s*\$?\s*,\s*\d+(?:\.\d+)?\s*\\?%\s*\)$")
 
 
 def check_rate_grim(n_val: int, pct_tok: str) -> dict[str, Any] | None:
@@ -96,12 +106,14 @@ def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[Evid
         for row in tbl.rows:
             if nj >= len(row) or not row[nj].raw_token or not row[nj].locator or not row[nj].raw_token.strip().isdigit():
                 continue
+            if any("±" in c.text or r"\pm" in c.text for c in row):
+                continue
             n_val = int(row[nj].raw_token.strip())
             for pj, cell in enumerate(row):
                 if pj == nj or not cell.had_pct or not cell.raw_token or not cell.locator:
                     continue
                 hdr = tbl.headers[pj].text if pj < len(tbl.headers) else ""
-                if _EXCL_RE.search(hdr):
+                if _EXCL_RE.search(hdr) or _TBL_EXCL_RE.search(hdr):
                     continue
                 if witness := check_rate_grim(n_val, cell.raw_token):
                     key = (row[nj].locator.coord, cell.locator.coord)
@@ -119,8 +131,30 @@ def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[Evid
             text = _strip_tex_comment(raw_line) if is_tex else raw_line
             for pat in _RATE_PROSE_RES:
                 for m in pat.finditer(text):
-                    if _EXCL_RE.search(m.group(0)):
+                    # Bound exclusion check to the enclosing sentence/clause and reject CI brackets or subgroup shares
+                    pre_seg = re.split(r"[.;\n]", text[:m.start()])[-1][-64:]
+                    post_seg = re.split(r"[.;\n]", text[m.end():])[0][:28]
+                    if _EXCL_RE.search(pre_seg + " " + m.group(0) + " " + post_seg):
                         continue
+                    # Reject bracketed CI endpoints like [20.0%, 68.4%]
+                    before_pct = text[max(0, m.start("pct") - 24):m.start("pct")]
+                    if "[" in before_pct and "]" not in before_pct.split("[")[-1]:
+                        continue
+                    # Reject competing sample-size assignment, cross-parenthetical jump, or multi-arm 'vs.' contrast
+                    if re.search(r"(?<![A-Za-z0-9_\\])[Nn]\s*=", m.group("mid")) or re.search(r"\).*?\(", m.group("mid")):
+                        continue
+                    if _VS_RE.search(m.group("mid")) or _VS_RE.search(text[max(0, m.start("pct") - 16):m.start("pct")]):
+                        continue
+                    # Reject explicit percentage ranges (e.g. 14.5%--43.5%), explicit (k/M) denominators, or comparison cutoffs
+                    pct_after = text[m.end("pct"):m.end("pct") + 32].lstrip().lstrip("\\").lstrip("%")
+                    if _RANGE_AFTER_RE.match(pct_after) or _EXPLICIT_FRAC_AFTER_RE.match(pct_after):
+                        continue
+                    if _THRESH_PFX_RE.search(text[max(0, m.start("pct") - 36):m.start("pct")]):
+                        continue
+                    # Reject subgroup-share parentheticals like ($n=246$, 17.6\%) where n is the numerator of a larger total
+                    if m.start() > 0 and text[m.start() - 1] == "(" and m.end() < len(text) and text[m.end()] == ")":
+                        if _SUBGROUP_SHARE_RE.fullmatch(text[m.start() - 1:m.end() + 1]):
+                            continue
                     ng = "n" if m.group("n") is not None else "n2"
                     ntok, ptok = m.group(ng), m.group("pct")
                     if not (witness := check_rate_grim(int(ntok), ptok)):

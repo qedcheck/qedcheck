@@ -201,3 +201,53 @@ def test_python_eval_ast_checks_and_bundle_verify(tmp_path):
     )
     assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
     assert json.loads(r_ok.stdout)["status"] == "PASS"
+
+
+def test_v012_static_precision_calibration_controls(tmp_path):
+    """Verify v0.1.2 eliminates 6 empirical FP classes while retaining real TP detection."""
+    clean_tex = (
+        "\\documentclass{article}\n\\begin{document}\n"
+        "Offline sample $N=5\\,000$ ($4.5\\%$) and subgroup ($n=246$, 17.6\\%) with bootstrap cutoff exceeds 2.5\\% at $n=100$.\n"
+        "Model A ($n=40$) vs.\\ Model B ($46.8\\%$ (\\texttt{73/156})) spans 14.5\\%--43.5\\%.\n"
+        "Achieving the lower endpoint would require forcing $3<2<1$, which contradicts $1<3$.\n"
+        "\\begin{tabular}{lcccc}\n\\toprule\n"
+        "Row & A & B & Mean & Est [95\\% CI] \\\\\n\\midrule\n"
+        "S1 & +1.39 & 0.3 & 0.85 & +6.7e-03 [-0.03, +0.05] \\\\\n"
+        "S2 & $-$0.06 & 0.5 & 0.22 & -0.090 [-0.109, -0.071] \\\\\n"
+        "Mean & +0.67 & 0.40 & 0.53 & 0.000 [-0.01, +0.01] \\\\\n"
+        "\\bottomrule\n\\end{tabular}\n"
+        "\\begin{tabular}{lcccccccc}\n\\toprule\n"
+        "& \\multicolumn{4}{c}{Metric A} & \\multicolumn{4}{c}{Metric B} \\\\\n"
+        "Method & g & m & f & Mean & g & m & f & Mean \\\\\n\\midrule\n"
+        "M1 & 0.3 & 0.3 & 0.0 & 0.20 & 0.5 & 0.5 & 0.7 & 0.57 \\\\\n"
+        "\\bottomrule\n\\end{tabular}\n\\end{document}\n"
+    )
+    clean_csv = "Group,N (mean),CR Mean,CR Std\nPure WM,21,0.879,0.210\n"
+    clean_dir = tmp_path / "v012_clean"
+    clean_dir.mkdir()
+    (clean_dir / "paper.tex").write_text(clean_tex, encoding="utf-8")
+    (clean_dir / "cr.csv").write_text(clean_csv, encoding="utf-8")
+    r_clean = subprocess.run(
+        [sys.executable, "-m", "qedcheck.cli", "check", str(clean_dir), "--json"],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    assert r_clean.returncode == 0, r_clean.stdout + r_clean.stderr
+    assert json.loads(r_clean.stdout)["status"] == "PASS"
+
+    # Positive control: genuine negative-row average error & genuine rate-GRIM still fire!
+    bad_tex = (
+        "\\documentclass{article}\n\\begin{document}\n"
+        "Enrolled cohort (N = 52) reached 91.49\\%.\n"
+        "\\begin{tabular}{lc}\n\\toprule\nRow & Delta \\\\\n\\midrule\n"
+        "S1 & +2.00 \\\\\nS2 & $-$1.00 \\\\\nMean & +1.50 \\\\\n"
+        "\\bottomrule\n\\end{tabular}\n\\end{document}\n"
+    )
+    bad_p = tmp_path / "v012_bad.tex"
+    bad_p.write_text(bad_tex, encoding="utf-8")
+    r_bad = subprocess.run(
+        [sys.executable, "-m", "qedcheck.cli", "check", str(bad_p), "--json"],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    assert r_bad.returncode == 1, r_bad.stdout + r_bad.stderr
+    rules = {f["rule"] for f in json.loads(r_bad.stdout)["findings"]}
+    assert {"GRIM_RATE_INCONSISTENCY", "TABLE_AVERAGE_DISCREPANCY"} <= rules

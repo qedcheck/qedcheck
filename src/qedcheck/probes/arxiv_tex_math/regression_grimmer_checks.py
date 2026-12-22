@@ -28,7 +28,7 @@ _CELL_95CI_RE = re.compile(r"95\s*\\?%\s*(?:c\.?i\.?|confidence\s+interval)", re
 _CI_LO_HDR_RE = re.compile(r"^(?:(?:9[059]%?\s*)?(?:ci[\s_-]*(?:low(?:er)?|min|lb|ll|lo)|lower(?:\s*(?:bound|limit))?[\s_-]*(?:9[059]%?\s*)?(?:ci|limit)?|low[\s_-]+9[059]%?|(?:low|min)[\s_-]+(?:9[059]%?\s*)?ci|lb|lcl|llci))(?:\s*\([^)]*\))?$", re.I)
 _CI_HI_HDR_RE = re.compile(r"^(?:(?:9[059]%?\s*)?(?:ci[\s_-]*(?:upp(?:er)?|high|max|ub|ul|hi)|upper(?:\s*(?:bound|limit))?[\s_-]*(?:9[059]%?\s*)?(?:ci|limit)?|high[\s_-]+9[059]%?|(?:high|max)[\s_-]+(?:9[059]%?\s*)?ci|ub|ucl|ulci))(?:\s*\([^)]*\))?$", re.I)
 _BARE_LU_RE = re.compile(r"^(?:lower|upper)(?:\s*\([^)]*\))?$", re.I)
-_BRK_CI_RE = re.compile(r"(?:(?P<est>[+-]?\d+(?:\.\d+)?)(?![\d.%\\])\s*(?:\*+|\^\{[*†‡]+\})?\s*)?[\[(]\s*(?:\\[,;! ]|\$)*\s*(?P<lo>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*(?:,|;|--|to|\u2013)\s*(?:\\[,;! ]|\$)*\s*(?P<hi>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*[\])]")
+_BRK_CI_RE = re.compile(r"(?:(?<![A-Za-z0-9_.])(?P<est>[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\d.%\\])\s*(?:\*+|\^\{[*†‡]+\})?\s*)?[\[(]\s*(?:\\[,;! ]|\$)*\s*(?P<lo>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*(?:,|;|--|to|\u2013)\s*(?:\\[,;! ]|\$)*\s*(?P<hi>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*[\])]")
 _N_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*[:=]\s*(?P<n>\d+){_NUM_END}|(?<![A-Za-z0-9_])[Ss]ample\s+[Ss]ize\s*[:=]\s*(?P<n2>\d+){_NUM_END})"
 _M_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage)\s*\}}|(?<![A-Za-z0-9_\\])(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage))\s*\$?\s*[:=]\s*(?P<m>[+-]?\d+\.\d+){_NUM_END})"
 _SD_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:S\.?D\.?|Std\.?(?:\s*Dev\.?)?|Stdev|s\.?d\.?)\s*\}}|(?<![A-Za-z0-9_\\])(?:SD|S\.D\.|Std\.?(?:\s*Dev\.?)?|Stdev|s\.?d\.?))\s*\$?\s*[:=]\s*(?P<sd>[+-]?\d+\.\d+){_NUM_END})"
@@ -43,7 +43,12 @@ _PROSE_PAR_CI_RE = re.compile(rf"(?<![A-Za-z0-9_.])(?P<est>[+-]?\d+(?:\.\d+)?)(?
 _PROSE_CI_RE = re.compile(rf"{_CI_TAG}{_CI_SPAN}")
 _BAD_EST_PFX_RE = re.compile(r"(?:[=<>≤≥]|\\(?:le|leq|ge|geq)|\b(?:p|t|z|F|N|df|SE|SD|chi2|R2))\s*$", re.I)
 
-def _half_ulp(tok: str) -> Fraction: return Fraction(1, 2 * 10 ** _dec_places(tok))
+def _half_ulp(tok: str) -> Fraction:
+    s = tok.strip()
+    if "e" in s or "E" in s:
+        mant, exp_s = re.split(r"[eE]", s, maxsplit=1)
+        return Fraction(1, 2) * (Fraction(10) ** (int(exp_s) - _dec_places(mant)))
+    return Fraction(1, 2 * 10 ** _dec_places(s))
 def _is_terminating(vals: list[Any]) -> bool:
     try: compute_decimal_scale(vals); return True
     except (ValueError, ZeroDivisionError): return False
@@ -286,7 +291,7 @@ def scan_regression_consistency(rel_path: str, raw_bytes: bytes) -> tuple[list[E
                 loc_lo, loc_hi, loc_emb, found_ln = _locate_brk_tokens(rel_path, raw_bytes, file_sha, lines, is_tex, row, r_idx + 1, total_csv_rows, lo_tok, hi_tok, emb_est, line_cursor)
                 if found_ln is not None: matched_ln = found_ln
                 est_i, se_i, is_rat = _pick_est_se(cj)
-                if emb_est is not None and est_i is None: est_i = (emb_est, Fraction(emb_est), loc_emb)
+                if emb_est is not None: est_i = (emb_est, Fraction(emb_est), loc_emb)
                 is_95 = "95" in hdrs[cj].text and not any(x in hdrs[cj].text for x in ("90", "80", "99"))
                 _emit_ci_checks(rel_path, f"t{t_idx}r{r_idx}c{cj}", lo_tok, Fraction(lo_tok), loc_lo, hi_tok, Fraction(hi_tok), loc_hi, est_i, se_i, is_95=is_95, is_ratio=is_rat, atoms=atoms, obs=obs)
             for cj in range(len(row)):

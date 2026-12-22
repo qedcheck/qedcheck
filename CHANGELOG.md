@@ -2,6 +2,16 @@
 
 All notable changes to `qedcheck` are documented in this file.
 
+## [0.1.2] - 2026-12-22
+
+### Fixed
+- **LaTeX math-mode negative cells (`$-$`)**: `table_stats_checks.py` now parses negative cells prefixed with `$-$` or Unicode minus (`\u2212`) accurately instead of dropping negative rows during table averaging and marginal sums.
+- **Multi-group and non-additive table headers**: Removed ambiguous bare `All` from additive sum headers, excluded non-additive rate/metric/percentage-point columns from linear summation, and bounded row-wise summary checks to each table's local column group rather than summing across side-by-side metric groups.
+- **Averaged sample-size GRIM/GRIMMER guard**: `N (mean)` / `N (avg)` headers are excluded from integer-count GRIM/GRIMMER checks.
+- **Scientific-notation confidence intervals**: `regression_grimmer_checks.py` parses full scientific-notation point estimates (e.g., `+6.7e-03 [-0.03, +0.05]`) with exact decimal-scale half-ULP bounds rather than matching the exponent token.
+- **Prose rate-GRIM precision hardening**: `rate_grim_checks.py` prevents LaTeX thin-space thousands truncation (`$N=5\,000$`), respects sentence/clause/CI-bracket boundaries, skips multi-arm `vs.` splits, explicit `(k/M)` denominators, percentage ranges, comparison cutoffs (`exceeds 2.5%`), and subgroup-share parentheticals `($n=246$, 17.6\%)`.
+- **Empty-interval reductio guard**: `tex_checks.py` skips literal-number chains (`3<2<1`) and explicit reductio-ad-absurdum prose (`contradicts`, `impossible`) while preserving symbolic empty-interval detection.
+
 ## [0.1.1] - 2026-12-22
 
 ### Added

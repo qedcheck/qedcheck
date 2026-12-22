@@ -89,9 +89,12 @@ def scan_dbm_addition_discrepancy(rel_path: str, raw_bytes: bytes) -> tuple[list
         atoms.append(atom); obligations.append(ob)
     return atoms, obligations
 
+_REDUCTIO_RE = re.compile(r"\b(?:contradict\w*|impossible|absurd\w*|reductio)\b", re.I)
+
 def _valid_interval_ends(stripped: str, m: re.Match[str]) -> bool:
     a_tok, var = m.group("a"), m.group("var").strip()
     if not var or len(var) > 40 or _BAD_VAR_RE.search(var) or _BAD_RHS_RE.match(stripped[m.end("b"):]): return False
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", var) or _REDUCTIO_RE.search(stripped): return False
     if stripped[:m.start("op1")].rstrip().endswith(r"\not") or stripped[:m.start("op2")].rstrip().endswith(r"\not"): return False
     prefix = stripped[:m.start("a")].rstrip()
     if prefix and (prefix[-1] in "+-*/^_" or re.search(r"\\(?:times|cdot|div|pm|mp)$", prefix)): return False
