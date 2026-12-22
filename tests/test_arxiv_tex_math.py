@@ -40,7 +40,7 @@ def test_arxiv_pack_stdlib_line_and_lf_ratchets():
     assert {p.name for p in files} == {
         "__init__.py", "tex_checks.py", "policy.py", "citation_checks.py",
         "table_stats_checks.py", "rate_grim_checks.py", "regression_grimmer_checks.py",
-        "bib_arxiv_hygiene.py",
+        "bib_arxiv_hygiene.py", "code_ast_checks.py",
     }
     allowed = set(sys.stdlib_module_names) | {"qedcheck"}
     for path in [*files, *(SRC / "core").glob("*.py"), SRC / "api.py"]:

@@ -2,6 +2,14 @@
 
 All notable changes to `qedcheck` are documented in this file.
 
+## [0.1.1] - 2026-12-22
+
+### Added
+- Pure-stdlib Python evaluation script AST checks (`code_ast_checks.py`) integrated into `arxiv_tex_math` and `qedcheck check`:
+  - `CODE_METRIC_DEFAULT_SUCCESS_BIAS`: flags `.get(key, True)` / `.setdefault(key, True)` fail-open defaults on explicit evaluation outcome keys (e.g., `is_harmful`, `success`, `passed`, `correct`).
+  - `CODE_SEM_DIVIDED_BY_N`: flags standard deviation divided by raw sample size `N` instead of `sqrt(N)` when computing standard errors.
+- Cross-platform deterministic ZIP fixture hashing in the test suite (`ZIP_STORED` with pinned metadata).
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

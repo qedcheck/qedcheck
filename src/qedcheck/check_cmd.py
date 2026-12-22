@@ -103,6 +103,10 @@ def _format_atom_message(atom: Any) -> str:
         return f"Anachronistic arXiv citation year {m.get('year')} (pre-1991)"
     if kind == "DUPLICATE_BIBTEX_KEY":
         return f"Duplicate BibTeX key {m.get('key')!r}"
+    if kind == "CODE_METRIC_DEFAULT_SUCCESS_BIAS":
+        return f"Missing outcome key {m.get('key')!r} defaults to True via .{m.get('method', 'get')}() (verify missing-record handling)"
+    if kind == "CODE_SEM_DIVIDED_BY_N":
+        return "Standard deviation divided by N instead of sqrt(N) (verify standard error formula)"
     if kind == "VECTOR_MARKER_CURVE_ZERO_RESIDUAL":
         return "Simulation markers match analytical curve with near-zero residual"
     if kind == "PROBE_ENVIRONMENT_OBSTACLE":

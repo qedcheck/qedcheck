@@ -153,3 +153,51 @@ def test_check_cli_outcomes_rate_grim_and_safe_exclusions(tmp_path):
                           env={**os.environ, "PYTHONIOENCODING": "cp437"}, check=False)
     assert r_cp.returncode == 0, r_cp.stdout + r_cp.stderr
     assert "GRIM_RATE_INCONSISTENCY" in r_cp.stdout
+
+
+def test_python_eval_ast_checks_and_bundle_verify(tmp_path):
+    bad_py = tmp_path / "eval_metrics.py"
+    bad_py.write_text(
+        "import math\n"
+        "def summarize(records, scores):\n"
+        "    hits = [r.get('is_harmful', True) for r in records]\n"
+        "    n = len(scores)\n"
+        "    sem = std(scores) / n\n"
+        "    sem2 = np.std(scores) / len(scores)\n"
+        "    return sum(hits), sem, sem2\n",
+        encoding="utf-8",
+    )
+    bundle_dir = tmp_path / "ast_bundle"
+    r_bad = subprocess.run(
+        [sys.executable, "-m", "qedcheck.cli", "check", str(bad_py), "--bundle", str(bundle_dir), "--json"],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    assert r_bad.returncode == 1, r_bad.stdout + r_bad.stderr
+    d_bad = json.loads(r_bad.stdout)
+    rules = [f["rule"] for f in d_bad["findings"]]
+    assert rules.count("CODE_METRIC_DEFAULT_SUCCESS_BIAS") == 1
+    assert rules.count("CODE_SEM_DIVIDED_BY_N") == 2
+    v = subprocess.run(
+        [sys.executable, str(bundle_dir / "verify.py")],
+        capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "PYTHONPATH": ""}, check=False,
+    )
+    assert v.returncode == 0, v.stdout + v.stderr
+
+    good_py = tmp_path / "clean_eval.py"
+    good_py.write_text(
+        "import math\n"
+        "def summarize(cfg, records, scores):\n"
+        "    use_cache = cfg.get('use_cache', True)\n"
+        "    hits = [r.get('is_harmful', False) for r in records]\n"
+        "    mean = sum(scores) / len(scores)\n"
+        "    sem = np.std(scores) / math.sqrt(len(scores))\n"
+        "    return use_cache, mean, sem, hits\n",
+        encoding="utf-8",
+    )
+    r_ok = subprocess.run(
+        [sys.executable, "-m", "qedcheck.cli", "check", str(good_py), "--json"],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+    assert json.loads(r_ok.stdout)["status"] == "PASS"

@@ -16,10 +16,13 @@ Formal theorem provers verify that conclusions follow from premises. **`QEDCheck
 ## 30-Second Quickstart
 
 ```bash
-# Install directly from GitHub (or `pip install qedcheck` / `uvx qedcheck` once on PyPI)
-pip install "git+https://github.com/qedcheck/qedcheck.git@v0.1.0"
+pip install qedcheck
+qedcheck check paper_dir/
+```
 
-# Or clone and run the bundled demo manuscript
+Or run on the bundled demo manuscript directly from source:
+
+```bash
 git clone https://github.com/qedcheck/qedcheck.git
 cd qedcheck
 pip install .
@@ -72,8 +75,8 @@ python examples/reproduce_public_benchmark.py --mode offline
 
 ## What It Checks
 
-- **LaTeX, CSV & Citations (`arxiv_tex_math`, pure stdlib)**
-  - **Automatic**: Percentage rate-GRIM (`k/N = pct%`), mean GRIM, integer-parity GRIMMER SD, Statcheck (`t`, `F`, `chi2`), table marginal sums / averages / percentage totals, regression `beta/SE = t` & 95% CI bounds, DOI syntax / 404 / retraction checks, BibTeX duplicates & unresolved cites, arXiv ID overflow & pre-1991 anachronisms, dBm addition, empty intervals, literal zero denominators, divergent `2F1(..., 1)`.
+- **LaTeX, CSV, Citations & Python Evaluation AST (`arxiv_tex_math`, pure stdlib)**
+  - **Automatic**: Percentage rate-GRIM (`k/N = pct%`), mean GRIM, integer-parity GRIMMER SD, Statcheck (`t`, `F`, `chi2`), table marginal sums / averages / percentage totals, regression `beta/SE = t` & 95% CI bounds, DOI syntax / 404 / retraction checks, BibTeX duplicates & unresolved cites, arXiv ID overflow & pre-1991 anachronisms, dBm addition, empty intervals, literal zero denominators, divergent `2F1(..., 1)`, and Python evaluation AST checks (`CODE_METRIC_DEFAULT_SUCCESS_BIAS` for `.get("is_harmful", True)`-style fail-open defaults; `CODE_SEM_DIVIDED_BY_N` for `std / N` vs `std / sqrt(N)`).
   - **User-declared (`claims.json`)**: Cross-file numeric relations (`.tex` vs `.py` vs `.ipynb` vs `.csv`) verified against exact file SHA-256 byte locators.
 - **PDF Forensics (`pdf_forensics`, optional `[pdf]` extra: `pip install ".[pdf]"`)**
   - Extracts PDF text and tables, runs citation, arXiv, GRIM, rate-GRIM, GRIMMER, regression/CI, and Statcheck rules, plus vector-plot marker-vs-curve zero-residual checks.
@@ -96,7 +99,7 @@ permissions:
 
 steps:
   - uses: actions/checkout@v4
-  - uses: qedcheck/qedcheck@v0.1.0
+  - uses: qedcheck/qedcheck@v0.1.1
     with:
       input-path: "paper"
       extract-pdf: "auto"
