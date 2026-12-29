@@ -30,7 +30,14 @@ _VS_RE = re.compile(r"\b(?:vs\.?|versus)\b", re.I)
 _THRESH_PFX_RE = re.compile(r"(?:\b(?:exceeds?|exceeding|below|above|under|over|at\s+least|at\s+most|span|spans?|spanning)\b|[<>]=?|\\(?:ge|le|geq|leq|geqslant|leqslant))\s*(?:\\textbf\{|\$)?\s*$", re.I)
 _EXPLICIT_FRAC_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*\(\s*(?:\\texttt\s*\{\s*|\$)?\d+\s*/\s*\d+")
 _RANGE_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*(?:--|[\u2013\u2014]|\bto\b)\s*(?:\$|\d)")
-_N_PAT = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{{1,4}}){_INT_N_END}|\bof\s+(?P<n2>\d{{1,4}}){_INT_N_END}\s+(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b)"
+_SAMPLE_WORD = r"(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b"
+_OF_N_PAT = rf"\bof\s+(?P<n2>\d{{1,4}}){_INT_N_END}\s+{_SAMPLE_WORD}"
+_N_PAT = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{{1,4}}){_INT_N_END}|{_OF_N_PAT})"
+_FRAC_BEFORE_RE = re.compile(
+    r"(?<![\w./])(?P<num>\d{1,9})(?:\s*/\s*|\s+of\s+)(?P<den>\d{1,9})"
+    rf"\s*\$?(?:\s+{_SAMPLE_WORD})?\s*\(\s*\$?\s*\Z"
+)
+_OF_N_AFTER_RE = re.compile(r"\s*\\?%\s*\}?\s*\$?\s*" + _OF_N_PAT)
 _PCT_PAT = r"(?<!\[)(?P<pct>\d{1,2}\.\d{1,4})\s*(?:\\?%)"
 _MID_NP = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:\[\]\n]){0,48}?)"
 _MID_PN = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:,.\[\]\n]){0,32}?)"
@@ -39,6 +46,21 @@ _RATE_PROSE_RES = (
     re.compile(rf"{_PCT_PAT}{_MID_PN}{_N_PAT}"),
 )
 _SUBGROUP_SHARE_RE = re.compile(r"^\(\s*\$?\s*[Nn]\s*=\s*\d+\s*\$?\s*,\s*\d+(?:\.\d+)?\s*\\?%\s*\)$")
+
+
+def _denominator_span(text: str, match: re.Match[str]) -> tuple[int, int]:
+    # A percentage can describe a subgroup within a sentence about the full sample.
+    # Keep the original coordinates so both scan directions point to the same evidence.
+    if local := _OF_N_AFTER_RE.match(text, match.end("pct")):
+        return local.span("n2")  # 91.49% of 47 cases
+    pos = match.start("pct")
+    if fraction := _FRAC_BEFORE_RE.search(text, max(0, pos - 48), pos):
+        # 43/47 (91.49%) or 43 of 47 (91.49%). Leave 24/7 and academic years alone.
+        numerator, denominator = int(fraction["num"]), int(fraction["den"])
+        year_pair = "/" in fraction[0] and 1900 <= numerator < 2100 and denominator == numerator + 1
+        if denominator > 0 and numerator <= denominator and not year_pair:
+            return fraction.span("den")
+    return match.span("n" if match.group("n") is not None else "n2")
 
 
 def check_rate_grim(n_val: int, pct_tok: str) -> dict[str, Any] | None:
@@ -207,11 +229,11 @@ def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[Evid
                     if m.start() > 0 and text[m.start() - 1] == "(" and m.end() < len(text) and text[m.end()] == ")":
                         if _SUBGROUP_SHARE_RE.fullmatch(text[m.start() - 1:m.end() + 1]):
                             continue
-                    ng = "n" if m.group("n") is not None else "n2"
-                    ntok, ptok = m.group(ng), m.group("pct")
+                    start, end = _denominator_span(text, m)
+                    ntok, ptok = text[start:end], m.group("pct")
                     if not (witness := check_rate_grim(int(ntok), ptok)):
                         continue
-                    loc_n = _line_loc(rel_path, raw_bytes, file_sha, ext_id, line_no, m.start(ng), m.end(ng), ntok, f"{rel_path}:L{line_no}:rgrim_n")
+                    loc_n = _line_loc(rel_path, raw_bytes, file_sha, ext_id, line_no, start, end, ntok, f"{rel_path}:L{line_no}:rgrim_n")
                     loc_p = _line_loc(rel_path, raw_bytes, file_sha, ext_id, line_no, m.start("pct"), m.end("pct"), ptok, f"{rel_path}:L{line_no}:rgrim_p")
                     key = (loc_n.coord, loc_p.coord)
                     if key not in seen:
