@@ -4,7 +4,7 @@ import re
 from typing import Any, Mapping
 
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
-from .citation_checks import _add_meta, _is_meta_json, _parse_bib_with_lines, _parse_year, _safe_text, normalize_doi
+from .citation_checks import _add_meta, _is_confirmed_404, _is_meta_json, _parse_bib_with_lines, _parse_year, _safe_text, normalize_doi
 from .table_stats_checks import _strip_tex_comment, _tex_loc
 
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
@@ -75,8 +75,7 @@ def _arxiv_reason(yy_s: str, mm_s: str, seq_s: str, meta_store: Mapping[str, lis
     if not (1 <= mm <= 12): return "invalid_month", doi_key
     if yy <= 25 and seq > 28000: return "sequence_overflow", doi_key
     recs = meta_store.get(doi_key, ())
-    if (recs and not any(r.get("status") in {"found", "error"} for r in recs)
-            and any(r.get("status") == "not_found" and (r.get("authoritative") or r.get("source") == "sealed_metadata") for r in recs)):
+    if _is_confirmed_404(recs, allow_sealed=True):
         return "arxiv_not_found", doi_key
     return "", doi_key
 

@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 import re
 from typing import Any, Mapping, Sequence
 import unicodedata
-import urllib.error, urllib.parse, urllib.request
+import http.client, urllib.error, urllib.parse, urllib.request
 
 from ...core.neutrality import check_lexical_neutrality
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
@@ -29,6 +29,15 @@ _TEX_DOI_PATTERNS = (
 _ARXIV_LOOKUP_RE = re.compile(r"^(?:arXiv[:\s]+(?:abs/)?|https?://arxiv\.org/(?:abs|pdf)/|10\.48550/arXiv\.)(\d{2})(\d{2})\.(\d{4,5})(?:v\d+)?$", re.IGNORECASE)
 _AUTH_SOURCES = frozenset({"crossref", "doi.org", "datacite"})
 _RETRACTED_TITLE_PREFIX_RE = re.compile(r"^\s*(?:retracted(?:\s+article)?|withdrawn(?:\s+article)?)\s*[:\-–—]\s*", re.IGNORECASE)
+_TEX_ENV_SKIP_RE = (re.compile(r"\\begin\{((?:verbatim|lstlisting|comment)\*?)\}"), re.compile(r"\\end\{((?:verbatim|lstlisting|comment)\*?)\}"))
+_TEX_COMMENT_KEEP_URL_RE = re.compile(r"(\\(?:url|href)\s*\{(?:%[0-9A-Fa-f]{2}|[^}\\%]|\\.)*\})|(?<!\\)((?:\\\\)*)%.*$", re.IGNORECASE)
+def _strip_tex_comment_keep_url(line: str) -> str:
+    return _TEX_COMMENT_KEEP_URL_RE.sub(lambda m: m.group(1) if m.group(1) is not None else (m.group(2) or ""), line)
+def _is_confirmed_404(recs: Sequence[Mapping[str, Any]], *, allow_sealed: bool = False) -> bool:
+    if any(r.get("status") == "found" for r in recs): return False
+    if any(r.get("_clean_dual_404") for r in recs): return True
+    if any(r.get("status") == "error" for r in recs): return False
+    return any(r.get("status") == "not_found" and (r.get("authoritative") or (allow_sealed and r.get("source") in {"sealed_metadata", "arxiv"})) for r in recs)
 
 def _safe_text(text: Any) -> str:
     s = str(text or "")
@@ -195,7 +204,9 @@ def _add_meta(store: dict[str, list[dict[str, Any]]], doi: str, val: Any) -> Non
         return
     if not isinstance(val, Mapping): return
     if isinstance(val.get("providers"), list) and any(isinstance(x, Mapping) for x in val["providers"]):
-        for item in val["providers"]: _add_meta(store, doi, item)
+        provs = [x for x in val["providers"] if isinstance(x, Mapping)]
+        clean_dual = (not any(x.get("status") in {"found", "error"} for x in provs) and any(x.get("status") == "not_found" and x.get("authoritative") for x in provs) and any(x.get("status") == "not_found" and x.get("source") == "openalex" for x in provs))
+        for item in provs: _add_meta(store, doi, {**item, "_clean_dual_404": True} if clean_dual else item)
         return
     if isinstance(val.get("message"), Mapping): rec = _cr_record(val["message"], doi)
     elif isinstance(val.get("data"), Mapping) and isinstance(val["data"].get("attributes"), Mapping): rec = _dc_record(val, doi)
@@ -205,8 +216,8 @@ def _add_meta(store: dict[str, list[dict[str, Any]]], doi: str, val: Any) -> Non
         auth = val["authoritative"] if isinstance(val.get("authoritative"), bool) else (src in _AUTH_SOURCES)
         status = str(val.get("status") or ("found" if any(k in val for k in ("title", "authors", "year", "retracted")) else "")).casefold()
         raw_a, ret = val.get("authors"), bool(val.get("retracted") or val.get("is_retracted"))
-        auths = [raw_a] if isinstance(raw_a, str) else [str(a) for a in (raw_a or ()) if str(a).strip()]
-        rec = {"doi": normalize_doi(val.get("doi") or doi), "status": status or "found", "authoritative": auth, "source": src or "sealed_metadata", "title": str(val.get("title") or ""), "authors": auths, "year": _parse_year(val.get("year")), "retracted": ret, "retraction_notice": str(val.get("retraction_notice") or val.get("notice") or "")}
+        auths = [raw_a] if isinstance(raw_a, str) else ([str(a) for a in raw_a if str(a).strip()] if isinstance(raw_a, (list, tuple)) else [])
+        rec = {"doi": normalize_doi(val.get("doi") or doi), "status": status or "found", "authoritative": auth, "source": src or "sealed_metadata", "title": str(val.get("title") or ""), "authors": auths, "year": _parse_year(val.get("year")), "retracted": ret, "retraction_notice": str(val.get("retraction_notice") or val.get("notice") or ""), "_clean_dual_404": bool(val.get("_clean_dual_404"))}
     if rec["doi"]: store.setdefault(rec["doi"], []).append(rec)
 
 def _is_meta_json(rel_path: str) -> bool:
@@ -243,9 +254,15 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
                         auths = [a for a in re.split(r"\s+\band\b\s+", fields["author"], flags=re.IGNORECASE) if a.strip()] if fields.get("author") else []
                         citations.append((rel_path, raw, lines, flines.get("doi") or flines.get("url") or eline, key, raw_doi.strip(), fields.get("title", ""), auths, _parse_year(fields.get("year"))))
             elif lower.endswith(".tex"):
-                lines, cur_key = raw.decode("utf-8", errors="strict").splitlines(), ""
+                lines, cur_key, skip_env = raw.decode("utf-8", errors="strict").splitlines(), "", ""
                 for lno, raw_line in enumerate(lines, 1):
-                    clean = re.sub(r"(\\(?:url|href)\s*\{(?:%[0-9A-Fa-f]{2}|[^}\\%]|\\.)*\})|(?<!\\)%.*$", lambda m: m.group(1) or "", raw_line, flags=re.IGNORECASE)
+                    clean = _strip_tex_comment_keep_url(raw_line)
+                    if skip_env:
+                        if f"\\end{{{skip_env}}}" in clean: skip_env = ""
+                        continue
+                    if em_s := _TEX_ENV_SKIP_RE[0].search(clean):
+                        if f"\\end{{{em_s.group(1)}}}" not in clean[em_s.end():]: skip_env = em_s.group(1)
+                        continue
                     if km := re.search(r"\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}", clean): cur_key = km.group(1).strip()
                     seen_line: set[str] = set()
                     for pat in _TEX_DOI_PATTERNS:
@@ -264,9 +281,10 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
             continue
         if t_toks := canonical_title_tokens(title): by_doi_titles.setdefault(norm, {}).setdefault(t_toks, []).append((loc, _safe_text(title), key))
         if not (recs := meta_store.get(norm, ())): continue
+        sn = _safe_text(norm)
         if ret_recs := [r for r in recs if r.get("retracted")]:
             notices = [r["retraction_notice"] for r in ret_recs if r.get("retraction_notice")]
-            atoms.append(_atom("RETRACTED_CITATION_REFERENCE", (loc,), {"rel_path": rel_path, "line": lno, "doi": norm, "bib_key": key, "notices": [_safe_text(x) for x in notices]}, {"rel_path": rel_path, "line": lno, "doi": norm, "retraction_notice": _safe_text(notices[0]) if notices else ""}, rel_path, lno, key, norm))
+            atoms.append(_atom("RETRACTED_CITATION_REFERENCE", (loc,), {"rel_path": rel_path, "line": lno, "doi": sn, "bib_key": key, "notices": [_safe_text(x) for x in notices]}, {"rel_path": rel_path, "line": lno, "doi": sn, "retraction_notice": _safe_text(notices[0]) if notices else ""}, rel_path, lno, key, norm))
         if found := [r for r in recs if r.get("status") == "found"]:
             ordered = [*[r for r in found if r.get("authoritative")], *[r for r in found if not r.get("authoritative")]]
             res_title = next((r["title"] for r in ordered if canonical_title_tokens(r.get("title"))), "")
@@ -283,12 +301,13 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
             )
             mismatches = [ax for cond, ax in ((not title_ok, "title_mismatch"), (bool(c_s and r_s and c_s != r_s), "first_author_mismatch"), (year is not None and res_year is not None and abs(year - res_year) > 1, "year_mismatch")) if cond]
             if mismatches:
-                atoms.append(_atom("CITATION_METADATA_MISMATCH", (loc,), {"rel_path": rel_path, "line": lno, "doi": norm, "bib_key": key, "mismatch_axes": mismatches}, {"rel_path": rel_path, "line": lno, "doi": norm, "mismatch_axes": mismatches, "claimed_title": _safe_text(title), "resolved_title": _safe_text(res_title)}, rel_path, lno, key, norm, ",".join(mismatches)))
-        elif any(r.get("status") == "not_found" and r.get("authoritative") for r in recs) and not any(r.get("status") == "error" for r in recs):
-            atoms.append(_atom("UNRESOLVED_DOI_404", (loc,), {"rel_path": rel_path, "line": lno, "doi": norm, "bib_key": key}, {"rel_path": rel_path, "line": lno, "doi": norm}, rel_path, lno, key, norm))
+                atoms.append(_atom("CITATION_METADATA_MISMATCH", (loc,), {"rel_path": rel_path, "line": lno, "doi": sn, "bib_key": key, "mismatch_axes": mismatches}, {"rel_path": rel_path, "line": lno, "doi": sn, "mismatch_axes": mismatches, "claimed_title": _safe_text(title), "resolved_title": _safe_text(res_title)}, rel_path, lno, key, norm, ",".join(mismatches)))
+        elif _is_confirmed_404(recs):
+            atoms.append(_atom("UNRESOLVED_DOI_404", (loc,), {"rel_path": rel_path, "line": lno, "doi": sn, "bib_key": key}, {"rel_path": rel_path, "line": lno, "doi": sn}, rel_path, lno, key, norm))
     for norm, variants in sorted(by_doi_titles.items()):
         if len(variants) >= 2:
-            atoms.append(_atom("CONFLICTING_DOI_BINDING", tuple(e[0][0] for e in variants.values()), {"doi": norm, "variant_count": len(variants), "titles": [e[0][1] for e in variants.values()]}, {"doi": norm, "titles": [e[0][1] for e in variants.values()]}, norm))
+            sn = _safe_text(norm)
+            atoms.append(_atom("CONFLICTING_DOI_BINDING", tuple(e[0][0] for e in variants.values()), {"doi": sn, "variant_count": len(variants), "titles": [e[0][1] for e in variants.values()]}, {"doi": sn, "titles": [e[0][1] for e in variants.values()]}, norm))
     return atoms
 
 def _normalize_fetch_target(raw: Any) -> str:
@@ -311,7 +330,7 @@ def fetch_citation_metadata(dois: Sequence[str], *, mailto: str = "", opener: An
                 with (open_fn(req, timeout=timeout) if callable(open_fn) else open_fn.open(req, timeout=timeout)) as resp:
                     payload = json.loads(resp.read().decode("utf-8"))
                 if source == "crossref":
-                    msg = payload.get("message") if isinstance(payload.get("message"), Mapping) else (payload if isinstance(payload, Mapping) and "DOI" in payload else None)
+                    msg = payload.get("message") if isinstance(payload, Mapping) and isinstance(payload.get("message"), Mapping) else (payload if isinstance(payload, Mapping) and "DOI" in payload else None)
                     providers.append(_cr_record(msg, doi) if msg is not None else {"doi": doi, "status": "error", "authoritative": auth, "source": source})
                 elif source == "datacite":
                     attrs = payload.get("data", {}).get("attributes") if isinstance(payload, Mapping) and isinstance(payload.get("data"), Mapping) else None
@@ -320,7 +339,7 @@ def fetch_citation_metadata(dois: Sequence[str], *, mailto: str = "", opener: An
             except urllib.error.HTTPError as exc:
                 if hasattr(exc, "close"): exc.close()
                 providers.append({"doi": doi, "status": "not_found" if exc.code == 404 else "error", "authoritative": auth, "source": source})
-            except (urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError, ValueError) as exc:
+            except (http.client.HTTPException, urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError, ValueError) as exc:
                 providers.append({"doi": doi, "status": "error", "authoritative": auth, "source": source, "error": type(exc).__name__})
         if found := [p for p in providers if p.get("status") == "found"]:
             cr = next((p for p in found if p.get("authoritative")), found[0])
