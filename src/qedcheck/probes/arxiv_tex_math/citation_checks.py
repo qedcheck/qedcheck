@@ -12,7 +12,7 @@ from ...core.neutrality import check_lexical_neutrality
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
 
 _T5, _T4 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY, ForensicTier.T4_UNRESOLVED_OR_ENVIRONMENT_OBSTACLE
-_DOI_SYNTAX = re.compile(r"^10\.\d{4,9}/\S+$")
+_DOI_SYNTAX = re.compile(r"^10\.\d{4,9}/[^\s\x00-\x1f\x7f\ufffd]+\Z")
 _PLACEHOLDER_SEG_RE = re.compile(r"(?:^|[/._-])(?:xxx+|tbd|todo|placeholder|pending)(?:$|[/._-])")
 _GLUED_PMID_RE = re.compile(r"(?i)(?<=[A-Za-z0-9])(?:PMID|PMCID)\s*(?::[\s\d]*|$)$")
 _DOI_TITLE_TOKEN = re.compile(r"[^\s.,;:!?\"'()\[\]_\-\u2010\u2011\u2012\u2013\u2014\u2212]+", re.UNICODE)
@@ -41,7 +41,7 @@ def normalize_doi(raw: Any) -> str:
     s = s.replace(r"\_", "_").replace(r"\&", "&").replace(r"\%", "%")
     s = re.sub(r"^doi\s*:\s*", "", re.sub(r"^https?://(?:dx\.)?doi\.org/", "", s, flags=re.IGNORECASE), flags=re.IGNORECASE).strip()
     while len(s) >= 2 and s[0] == "{" and s[-1] == "}": s = s[1:-1].strip()
-    return s.casefold()
+    return (urllib.parse.unquote(s) if "%" in s else s).casefold()
 
 def _clean_inline_doi(raw: str) -> str:
     s = _GLUED_PMID_RE.sub("", raw.strip()).rstrip(",;:")
@@ -52,7 +52,7 @@ def _clean_inline_doi(raw: str) -> str:
 def doi_syntax_error(doi: Any) -> str:
     norm = normalize_doi(doi)
     if not norm: return "doi_missing"
-    if not _DOI_SYNTAX.match(norm): return "doi_syntax_invalid"
+    if not _DOI_SYNTAX.fullmatch(norm): return "doi_syntax_invalid"
     reg, suffix = norm.split("/", 1)
     reg = reg[3:]
     is_ph = (reg and set(reg) == {"0"}) or "..." in suffix or "***" in suffix or bool(_PLACEHOLDER_SEG_RE.search(suffix))
@@ -245,7 +245,7 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
             elif lower.endswith(".tex"):
                 lines, cur_key = raw.decode("utf-8", errors="strict").splitlines(), ""
                 for lno, raw_line in enumerate(lines, 1):
-                    clean = re.sub(r"(?<!\\)%.*$", "", raw_line)
+                    clean = re.sub(r"(\\(?:url|href)\s*\{(?:%[0-9A-Fa-f]{2}|[^}\\%]|\\.)*\})|(?<!\\)%.*$", lambda m: m.group(1) or "", raw_line, flags=re.IGNORECASE)
                     if km := re.search(r"\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}", clean): cur_key = km.group(1).strip()
                     seen_line: set[str] = set()
                     for pat in _TEX_DOI_PATTERNS:

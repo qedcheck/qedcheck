@@ -1,18 +1,13 @@
-from bisect import bisect_right
-from dataclasses import dataclass
-from fractions import Fraction
-from hashlib import sha256
-from io import StringIO
-import csv, math, re
-from typing import Any, Mapping
-from ...core.extractors import extract_token
-from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, SourceLocator
+from bisect import bisect_right; from dataclasses import dataclass; from fractions import Fraction; from hashlib import sha256; from io import StringIO
+import csv, math, re; from typing import Any, Mapping
+from ...core.extractors import extract_token; from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, SourceLocator
 _T5, _T3, _FPMIN, _CF_EPS = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY, ForensicTier.T3_EXPLAINED_BENIGN_PATTERN, 1.0e-300, 3.0e-14
 _NUM_RE, _COMMA_NUM_RE, _TEX_NEG_RE = re.compile(r"[+-]?\d+(?:\.\d+)?"), re.compile(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?"), re.compile(r"^(?:\$\s*-\s*\$|\u2212)\s*(?P<num>\d+(?:\.\d+)?)$")
 _PM_CELL_RE = re.compile(r"^(?:\\(?:textbf|mathbf|mathrm)\s*\{\s*)?(?P<neg>\$\s*-\s*\$|\u2212)?(?P<mean>[+-]?\d+(?:\.\d+)?)(?:\s*\})?(?:\s*(?:\^\{[*†‡]+\}|\*+))?\s*(?:(?P<pct>\\?%)\s*)?(?:\$?\s*(?:\\pm|\u00b1)\s*\$?)\s*(?P<err>\d+(?:\.\d+)?)$")
 _TEX_TAB_RE, _TEX_WRAP_RE = re.compile(r"\\begin\{(tabular\*?|tabularx|longtable)\}"), re.compile(r"^\\(?:textbf|mathbf|mathrm|textrm|text|underline|emph|textit|mbox|mathit)\s*")
 _TEX_RULE_RE = re.compile(r"^(?:\\(?:hline|toprule|midrule|bottomrule|end(?:first)?head|end(?:last)?foot)|\\(?:cline|noalign|rowcolor|cellcolor)\s*\{[^}]*\}|\\cmidrule(?:\([^)]*\))?\s*\{[^}]*\}|\\addlinespace(?:\s*\[[^\]]*\])?)+", re.I)
 _TOTAL_HDR_RE, _AVG_HDR_RE, _GRP_BREAK_HDR_RE = re.compile(r"^(?:total|sum|overall\s+total)$", re.I), re.compile(r"^(?:avg\.?|average|mean)$", re.I), re.compile(r"^(?:total|sum|overall\s+total|all|avg\.?|average|mean)$", re.I)
+_OVERLAP_HDR_RE, _LONGITUDINAL_HDR_RE = re.compile(r"\b(?:cross-?over|stepped[\s-]*wedge|overlap(?:ping)?|multiple\s+responses?|cumulative|cum\.|unique|distinct)\b|\b(?:control|ctrl|placebo|unexposed|pre)\s*(?:&|and|/|\+)\s*(?:intervention|treatment|exposed|active|post)\b|\b(?:intervention|treatment|exposed|active|post)\s*(?:&|and|/|\+)\s*(?:control|ctrl|placebo|unexposed|pre)\b", re.I), re.compile(r"\b(?:periods?|phases?|waves?|visits?|follow[\s-]*ups?|baseline|endline|midline|washout|time\s+\w+\s*\d+)\b", re.I)
 _PCT_HDR_RE, _PCT_EXCL_RE = re.compile(r"\b(?:share|proportion|composition|distribution|percentage|pct)\b", re.I), re.compile(r"\b(?:accuracy|acc|score|loss|latency|win|f1|bleu|rouge|mmlu|gsm8k|error|success|pass|fail|drop|change|delta|rate)\b", re.I)
 _NON_ADD_RE = re.compile(r"\b(?:mean|avg\.?|average|sd|std|stdev|se|sem|iqr|median|min|max|p|p-?value|pval|rate|ratio|accuracy|acc|f1|score|auc|auroc|bleu|rouge|perplexity|ppl|loss|latency|error|rmse|mae|mse|df|t|f|chi2|z|r|ci|year|age|pp|success|violations?|diff(?:erence)?|delta|learned|recall|precision|ndcg|mrr|fid|wer|cer)\b|pass@\d+|hit@\d+|%", re.I)
 _ROW_NON_ADD_HDR_RE = re.compile(r"\b(?:mean|avg\.?|average|sd|std|stdev|se|sem|iqr|median|p|p-?value|pval|rate|ratio|accuracy|acc|f1|auc|auroc|bleu|rouge|perplexity|ppl|n|sample[\s_-]*size|year|id|df|tokens?|success|violations?)\b|%", re.I)
@@ -186,6 +181,10 @@ def _parse_tex_tables(rel_path: str, raw_bytes: bytes) -> list[_Table]:
         hdrs = [hdr_rows[-1][j] if j < len(hdr_rows[-1]) and hdr_rows[-1][j].text else (hdr_rows[-2][j] if len(hdr_rows) >= 2 and j < len(hdr_rows[-2]) else _Cell("", None, None, 0, None)) for j in range(ncols)]
         tables.append(_Table(tuple(hdrs), tuple(tuple(r) for r in data_rows)))
     return tables
+def _csv_rc_loc(rel_path: str, raw_bytes: bytes, file_sha: str, r_idx: int, c_idx: int, raw_cell: str) -> SourceLocator:
+    loc = SourceLocator(rel_path, rel_path, file_sha, "csv_rc_v1", coord=f"{r_idx}:{c_idx}", series_key=f"{rel_path}:R{r_idx}C{c_idx}", raw_token=raw_cell)
+    if extract_token(raw_bytes, loc) != raw_cell: raise ValueError("E_CSV_LOCATOR_TOKEN_MISMATCH")
+    return loc
 def _csv_pm_loc(rel_path: str, raw_bytes: bytes, file_sha: str, lines: list[str], n_rows: int, r_idx: int, raw_cell: str, mean_tok: str, c_idx: int) -> tuple[SourceLocator, str | None]:
     if len(lines) == n_rows and 0 <= r_idx < len(lines):
         ln_s, col, cs, in_q = lines[r_idx], 0, 0, False
@@ -196,9 +195,7 @@ def _csv_pm_loc(rel_path: str, raw_bytes: bytes, file_sha: str, lines: list[str]
                 col += 1; cs = i + 1
         else: ce = len(ln_s)
         if col == c_idx and (idx := ln_s.find(raw_cell, cs, ce)) >= 0 and extract_token(raw_bytes, loc := SourceLocator(rel_path, rel_path, file_sha, "code_line_v1", coord=f"L{r_idx + 1}@{idx + raw_cell.find(mean_tok)}:{idx + raw_cell.find(mean_tok) + len(mean_tok)}", series_key=f"{rel_path}:R{r_idx}C{c_idx}", raw_token=mean_tok)) == mean_tok: return loc, mean_tok
-    loc = SourceLocator(rel_path, rel_path, file_sha, "csv_rc_v1", coord=f"{r_idx}:{c_idx}", series_key=f"{rel_path}:R{r_idx}C{c_idx}", raw_token=raw_cell)
-    if extract_token(raw_bytes, loc) != raw_cell: raise ValueError("E_CSV_LOCATOR_TOKEN_MISMATCH")
-    return loc, None
+    return _csv_rc_loc(rel_path, raw_bytes, file_sha, r_idx, c_idx, raw_cell), None
 def _parse_csv_tables(rel_path: str, raw_bytes: bytes) -> list[_Table]:
     file_sha, text_raw = sha256(raw_bytes).hexdigest(), raw_bytes.decode("utf-8", errors="strict")
     lines, indexed = text_raw.splitlines(), [(r_idx, row) for r_idx, row in enumerate(csv.reader(StringIO(text_raw))) if any(c.strip() for c in row)]
@@ -213,13 +210,10 @@ def _parse_csv_tables(rel_path: str, raw_bytes: bytes) -> list[_Table]:
             pm_m = _PM_CELL_RE.fullmatch(cand[1:-1].strip() if is_math else cand)
             dlr, val, tok, dec, loc, src_loc = ("$" in s and not (is_math and pm_m)), None, None, 0, None, None
             if _NUM_RE.fullmatch(cand):
-                val, dec, loc = Fraction(cand), _dec_places(cand), SourceLocator(rel_path, rel_path, file_sha, "csv_rc_v1", coord=f"{r_idx}:{c_idx}", series_key=f"{rel_path}:R{r_idx}C{c_idx}", raw_token=raw_cell)
-                if extract_token(raw_bytes, loc) != raw_cell: raise ValueError("E_CSV_LOCATOR_TOKEN_MISMATCH")
+                val, dec, loc = Fraction(cand), _dec_places(cand), _csv_rc_loc(rel_path, raw_bytes, file_sha, r_idx, c_idx, raw_cell)
                 tok = raw_cell if _NUM_RE.fullmatch(s) else None
             elif pm_m: pct, m_tok = pct or bool(pm_m.group("pct")), pm_m.group("mean"); val, dec = Fraction(m_tok), _dec_places(m_tok); loc, tok = _csv_pm_loc(rel_path, raw_bytes, file_sha, lines, len(indexed), r_idx, raw_cell, m_tok, c_idx)
-            elif _K_PCT_CELL_RE.fullmatch(s):
-                src_loc = SourceLocator(rel_path, rel_path, file_sha, "csv_rc_v1", coord=f"{r_idx}:{c_idx}", series_key=f"{rel_path}:R{r_idx}C{c_idx}", raw_token=raw_cell)
-                if extract_token(raw_bytes, src_loc) != raw_cell: raise ValueError("E_CSV_LOCATOR_TOKEN_MISMATCH")
+            elif _K_PCT_CELL_RE.fullmatch(s): src_loc = _csv_rc_loc(rel_path, raw_bytes, file_sha, r_idx, c_idx, raw_cell)
             cells.append(_Cell(s.rstrip(":"), tok, val, dec, loc, pct, dlr, val is not None or bool(_COMMA_NUM_RE.fullmatch(cand)), src_loc or loc))
         parsed_rows.append(tuple(cells))
     return [_Table(parsed_rows[0], tuple(parsed_rows[1:]))]
@@ -258,10 +252,14 @@ def _emit_linear(rel_path: str, kind: str, axis: str, cells: list[_Cell], target
     atom = EvidenceAtom(aid, kind, _T5, locs, t_locs, metrics={"axis": axis, "count": len(cells), "actual_sum": str(actual), "expected_value": str(expected), "eps": str(eps), **extra}, basis="fact", payload={"claim_id": aid, "family": "linear_sum", "rel_path": rel_path, "axis": axis})
     if len(locs) != len(cells) or not all(c.raw_token for c in cells) or (target is not None and (target.locator is None or not target.raw_token)): return atom, None
     return atom, FormalObligation(aid + ":linear_sum", "linear_sum", f"{rel_path}:{coord_key}:{axis}", locs, t_locs, tuple(c.raw_token for c in cells if c.raw_token is not None), ((target.raw_token,) if (target and target.raw_token is not None) else ()), eps_str=str(eps), bounds=bounds, claim_id=aid)
-def _check_axis(rel_path: str, axis: str, sum_lbl: str, title_lbl: str, data: list[_Cell], tgt: _Cell | None, pct_cells: list[_Cell], extra_key: str, atoms: list[EvidenceAtom], obs: list[FormalObligation], *, allow_sum: bool = True) -> None:
+def _is_overlap_axis(hdrs: list[str], corner: str = "") -> bool:
+    return bool((corner and _OVERLAP_HDR_RE.search(corner)) or any(_OVERLAP_HDR_RE.search(h) for h in hdrs) or sum(bool(_LONGITUDINAL_HDR_RE.search(h)) for h in hdrs) >= 2)
+def _check_axis(rel_path: str, axis: str, sum_lbl: str, title_lbl: str, data: list[_Cell], tgt: _Cell | None, pct_cells: list[_Cell], extra_key: str, atoms: list[EvidenceAtom], obs: list[FormalObligation], *, allow_sum: bool = True, overlap_axis: bool = False) -> None:
     is_tot, is_avg, res = bool(_TOTAL_HDR_RE.fullmatch(sum_lbl)), bool(_AVG_HDR_RE.fullmatch(sum_lbl)), None
     if allow_sum and is_tot and tgt and tgt.val is not None and len(data) >= 2 and not _NON_ADD_RE.search(title_lbl) and not any(c.had_pct for c in (*data, tgt)):
-        eps, s_val = (len(data) + 1) * max(_cell_hu(c) for c in (*data, tgt)), sum((c.val for c in data if c.val is not None), Fraction(0)); res = _emit_linear(rel_path, "TABLE_MARGINAL_SUM_DISCREPANCY", axis, data, tgt, eps, s_val, tgt.val, {"coeffs": ["1"] * len(data), "target_coeff": "1"}, {extra_key: title_lbl}) if abs(s_val - tgt.val) > eps else None
+        eps, s_val = (len(data) + 1) * max(_cell_hu(c) for c in (*data, tgt)), sum((c.val for c in data if c.val is not None), Fraction(0))
+        if not ((overlap_axis or _OVERLAP_HDR_RE.search(title_lbl)) and all(c.val is not None and c.val >= 0 for c in data) and max(c.val for c in data if c.val is not None) - eps <= tgt.val <= s_val + eps):
+            res = _emit_linear(rel_path, "TABLE_MARGINAL_SUM_DISCREPANCY", axis, data, tgt, eps, s_val, tgt.val, {"coeffs": ["1"] * len(data), "target_coeff": "1"}, {extra_key: title_lbl}) if abs(s_val - tgt.val) > eps else None
     elif is_avg and tgt and tgt.val is not None and len(data) >= 2:
         m_cnt = len(data); eps, s_val = m_cnt * (max(_cell_hu(c) for c in data) + _cell_hu(tgt, int_zero=False)), sum((c.val for c in data if c.val is not None), Fraction(0)); res = _emit_linear(rel_path, "TABLE_AVERAGE_DISCREPANCY", axis, data, tgt, eps, s_val, m_cnt * tgt.val, {"coeffs": ["1"] * m_cnt, "target_coeff": str(m_cnt)}, {extra_key: title_lbl}) if abs(s_val - m_cnt * tgt.val) > eps else None
     elif not (is_tot and tgt and tgt.val is not None) and _PCT_HDR_RE.search(title_lbl) and not _PCT_EXCL_RE.search(title_lbl) and len(pct_cells) >= 2 and all(0 <= (c.val or 0) <= 100 for c in pct_cells):
@@ -272,8 +270,8 @@ def scan_table_n_pct_cells(rel_path: str, raw_bytes: bytes, counts: dict[str, in
     for t_idx, tbl in enumerate(_parse_tables(rel_path, raw_bytes)):
         col_n: dict[int, int] = {j: int(hm.group(1)) for j, h in enumerate(tbl.headers) if (hm := _HDR_N_RE.search(h.text))}
         if tbl.rows and tbl.rows[0] and tbl.rows[0][0].text.strip().upper() == "N":
-            for j in range(1, len(tbl.rows[0])):
-                if tbl.rows[0][j].text.strip().isdigit(): col_n.setdefault(j, int(tbl.rows[0][j].text.strip()))
+            for j, c in enumerate(tbl.rows[0][1:], 1):
+                if c.text.strip().isdigit(): col_n.setdefault(j, int(c.text.strip()))
         active_npct = sub_ovr = False
         if not col_n: continue
         for r_idx, row in enumerate(tbl.rows):
@@ -291,23 +289,25 @@ def scan_table_arithmetic(rel_path: str, raw_bytes: bytes) -> tuple[list[Evidenc
     atoms, obs = [], []
     for t_idx, tbl in enumerate(_parse_tables(rel_path, raw_bytes)):
         ncols = max((len(tbl.headers), *(len(r) for r in tbl.rows)))
+        corner = tbl.headers[0].text if tbl.headers else ""
         if len(tbl.rows) >= 2 and not any(re.search(r"\bsub[\s-]*total\b", r[0].text, re.I) for r in tbl.rows[:-1] if r):
-            has_sum_row = len(tbl.rows) >= 3; last_row = tbl.rows[-1]; rlbl = last_row[0].text if (has_sum_row and last_row) else ""
+            has_sum_row = len(tbl.rows) >= 3; last_row = tbl.rows[-1]; rlbl = last_row[0].text if (has_sum_row and last_row) else ""; col_ov = _is_overlap_axis([r[0].text for r in tbl.rows[:-1] if r], corner) if has_sum_row else False
             for j in range(1, ncols):
                 hdr, tgt = (tbl.headers[j].text if j < len(tbl.headers) else ""), (last_row[j] if (has_sum_row and j < len(last_row)) else None)
                 col_data = [r[j] for r in tbl.rows[:-1] if j < len(r) and r[j].val is not None] if has_sum_row else []
                 pct_cells = [r[j] for r in tbl.rows if j < len(r) and r[j].val is not None and not (_TOTAL_HDR_RE.fullmatch(r[0].text) or _AVG_HDR_RE.fullmatch(r[0].text))]
-                _check_axis(rel_path, f"t{t_idx}_col{j}", rlbl, hdr, col_data, tgt, pct_cells, "column_header", atoms, obs)
+                _check_axis(rel_path, f"t{t_idx}_col{j}", rlbl, hdr, col_data, tgt, pct_cells, "column_header", atoms, obs, overlap_axis=col_ov)
         if ncols >= 3:
-            start_col = 0 if (all(r and r[0].val is not None for r in tbl.rows) and not _COL0_KEY_RE.fullmatch(tbl.headers[0].text if tbl.headers else "")) else 1
+            start_col = 0 if (all(r and r[0].val is not None for r in tbl.rows) and not _COL0_KEY_RE.fullmatch(corner)) else 1
             last_hdr = tbl.headers[-1].text if len(tbl.headers) == ncols else ""
             grp_start = max((j + 1 for j in range(start_col, ncols - 1) if j < len(tbl.headers) and _GRP_BREAK_HDR_RE.fullmatch(tbl.headers[j].text)), default=start_col)
-            row_sum_ok = not any(_ROW_NON_ADD_HDR_RE.search(tbl.headers[j].text) for j in range(grp_start, ncols - 1) if j < len(tbl.headers))
+            row_hdrs = [tbl.headers[j].text for j in range(grp_start, ncols - 1) if j < len(tbl.headers)]
+            row_sum_ok, row_ov = not any(_ROW_NON_ADD_HDR_RE.search(h) for h in row_hdrs), _is_overlap_axis(row_hdrs, corner)
             for r_idx, row in enumerate(tbl.rows):
                 rlbl, tgt = (row[0].text if (start_col == 1 and row) else ""), (row[ncols - 1] if ncols - 1 < len(row) else None)
                 row_data = [row[j] for j in range(grp_start, ncols - 1) if j < len(row) and row[j].val is not None]
                 pct_cells = [row[j] for j in range(1, ncols) if j < len(row) and row[j].val is not None and not (j < len(tbl.headers) and (_TOTAL_HDR_RE.fullmatch(tbl.headers[j].text) or _AVG_HDR_RE.fullmatch(tbl.headers[j].text)))] if start_col == 1 else []
-                _check_axis(rel_path, f"t{t_idx}_row{r_idx}", last_hdr, rlbl, row_data, tgt, pct_cells, "row_label", atoms, obs, allow_sum=row_sum_ok)
+                _check_axis(rel_path, f"t{t_idx}_row{r_idx}", last_hdr, rlbl, row_data, tgt, pct_cells, "row_label", atoms, obs, allow_sum=row_sum_ok, overlap_axis=row_ov)
     return atoms, obs
 def _eval_stat_match(rel_path: str, line_no: int, start: int, loc: SourceLocator, m: re.Match[str], local_clause: str, counts: dict[str, int] | None = None) -> EvidenceAtom | None:
     val_tok, p_tok, op = m.group("val"), m.group("p"), _OP_MAP[m.group("op")]; stat_val, p_val = float(val_tok), float(p_tok); kind, dfs, p_fn = (("t", (float(m.group("t_df1")),), lambda v, d=float(m.group("t_df1")): t_pvalue(v, d)) if m.group("t_tag") else ("F", (float(m.group("f_df1")), float(m.group("f_df2"))), lambda v, d1=float(m.group("f_df1")), d2=float(m.group("f_df2")): f_pvalue(v, d1, d2)) if m.group("f_tag") else ("chi2", (float(m.group("x_df1")),), lambda v, d=float(m.group("x_df1")): chi2_pvalue(v, d))); df_val: Any = dfs[0] if len(dfs) == 1 else list(dfs)
