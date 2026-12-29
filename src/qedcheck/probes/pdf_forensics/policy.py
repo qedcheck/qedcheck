@@ -7,7 +7,7 @@ from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, ProbeRe
 from ..arxiv_tex_math.citation_checks import _TEX_DOI_PATTERNS, _add_meta, _clean_inline_doi, _is_meta_json, _safe_text, doi_syntax_error, normalize_doi
 from ..arxiv_tex_math.rate_grim_checks import scan_rate_grim_inconsistencies
 from ..arxiv_tex_math.regression_grimmer_checks import scan_regression_and_grimmer
-from ..arxiv_tex_math.table_stats_checks import _FDR_MULT_RE, _FWER_MULT_RE, _GRIM_PROSE_RES, _GRIM_UNIT_RE, _STAT_RE, _atom_hash, _eval_stat_match, _grim_check, _local_stat_clause
+from ..arxiv_tex_math.table_stats_checks import _GRIM_PROSE_RES, _GRIM_UNIT_RE, _STAT_RE, _atom_hash, _eval_stat_match, _grim_check, _stat_clause_ctx
 from .vector_checks import scan_pdf_vectors_json
 
 _T5, _T4, _T3 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY, ForensicTier.T4_UNRESOLVED_OR_ENVIRONMENT_OBSTACLE, ForensicTier.T3_EXPLAINED_BENIGN_PATTERN
@@ -77,21 +77,53 @@ def _prev_content_line(lines: list[str], idx: int) -> str:
     for j in range(idx - 1, -1, -1):
         if not _is_meta_header(lines[j]): return lines[j] if lines[j].strip() else ""
     return ""
+_PDF_STOP_RE = re.compile(r"^(?:Table|Figure|Fig\.|Section|Appendix)\s+\d+|^\d+(?:\.\d+)*\s+[A-Z]")
+_URL_PFX_RE = re.compile(r"^https?://(?:dx\.)?doi\.org/", re.IGNORECASE)
+_BAD_REG_SUF_RE = re.compile(r"^\d{1,2}/\d{2,4}$|^\d{1,3}$")
+_CONT_TOK_RE = re.compile(r"^\s*([^\s{}\"'<>\\,;\]\[]+)")
+_REG_CONT_RE = re.compile(r"^\s*(\d*(?:/|%2[Ff])[^\s{}\"'<>\\,;\]\[]+)")
+
+def _join_reg_split(reg: str, nxt: str, page_uris: tuple[str, ...] = ()) -> str:
+    if not nxt or _NEXT_REF_RE.match(nxt.lstrip()) or not (mc := _REG_CONT_RE.match(nxt)): return ""
+    joined = _clean_inline_doi(reg + mc.group(1)); norm = normalize_doi(joined)
+    if not re.match(r"^10\.\d{4,9}/", norm): return ""
+    if reg == "10." or doi_syntax_error(joined) == "doi_placeholder" or (page_uris and any(normalize_doi(u) == norm or normalize_doi(u).startswith(norm) for u in page_uris)): return joined
+    suf = norm.split("/", 1)[1]
+    return "" if _BAD_REG_SUF_RE.fullmatch(suf) or not (len(suf) >= 4 or re.search(r"[^0-9]", suf)) else joined
+
+def _emit_doi_atom(rel_path: str, line_no: int, s_pos: int, loc: SourceLocator, cand: str, norm: str,
+                   meta_store: Mapping[str, list[dict[str, Any]]]) -> EvidenceAtom | None:
+    if err := doi_syntax_error(cand):
+        aid = "cite-" + _atom_hash("INVALID_OR_PLACEHOLDER_DOI", rel_path, line_no, s_pos, cand)
+        return EvidenceAtom(aid, "INVALID_OR_PLACEHOLDER_DOI", _T5, (loc,),
+            metrics={"rel_path": rel_path, "line": line_no, "raw_doi": _safe_text(cand), "reason": err},
+            basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "reason": err})
+    if not (recs := meta_store.get(norm, ())): return None
+    if ret_recs := [r for r in recs if r.get("retracted")]:
+        notices = [r["retraction_notice"] for r in ret_recs if r.get("retraction_notice")]
+        aid = "cite-" + _atom_hash("RETRACTED_CITATION_REFERENCE", rel_path, line_no, s_pos, norm)
+        return EvidenceAtom(aid, "RETRACTED_CITATION_REFERENCE", _T5, (loc,),
+            metrics={"rel_path": rel_path, "line": line_no, "doi": norm, "notices": [_safe_text(x) for x in notices]},
+            basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "doi": norm, "retraction_notice": _safe_text(notices[0]) if notices else ""})
+    if not any(r.get("status") == "found" for r in recs) and any(r.get("status") == "not_found" and r.get("authoritative") for r in recs) and not any(r.get("status") == "error" for r in recs):
+        aid = "cite-" + _atom_hash("UNRESOLVED_DOI_404", rel_path, line_no, s_pos, norm)
+        return EvidenceAtom(aid, "UNRESOLVED_DOI_404", _T5, (loc,), metrics={"rel_path": rel_path, "line": line_no, "doi": norm},
+            basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "doi": norm})
+    return None
+
 def _rejoin_wrapped_doi(lines: list[str], idx: int, line: str, raw_span: str, cand: str, e_pos: int, page_uris: tuple[str, ...] = ()) -> tuple[str, bool]:
     rstripped_len, nxt = len(line.rstrip()), _next_content_line(lines, idx)
-    if e_pos == rstripped_len and raw_span.rstrip().endswith("10."):
-        if nxt and not _NEXT_REF_RE.match(nxt.lstrip()) and (mc := re.match(r"^\s*(\d{4,9}(?:/|%2[Ff])[^\s{}\"'<>\\,;]+)", nxt)):
-            return _clean_inline_doi("10." + mc.group(1)), False
-        return cand, False
+    if e_pos == rstripped_len and (rm := re.fullmatch(r"10\.\d{0,9}", _URL_PFX_RE.sub("", raw_span.rstrip()))):
+        return (j, False) if (j := _join_reg_split(rm.group(0), nxt, page_uris)) else (cand, False)
     if e_pos < rstripped_len and _BARE_REG_SLASH_RE.fullmatch(raw_span.strip()):
-        if nxt and not _NEXT_REF_RE.match(nxt.lstrip()) and (mc := re.match(r"^\s*([^\s{}\"'<>\\,;]+)", nxt)):
+        if nxt and not _NEXT_REF_RE.match(nxt.lstrip()) and (mc := _CONT_TOK_RE.match(nxt)):
             cont = _clean_inline_doi(mc.group(1)); joined = _clean_inline_doi(raw_span.strip() + cont); j_norm = normalize_doi(joined)
             if page_uris and any(normalize_doi(u) == j_norm or normalize_doi(u).startswith(j_norm) for u in page_uris): return joined, False
             if _STRUCT_SUFFIX_RE.fullmatch(cont): return cand, True
         return cand, False
     if e_pos != rstripped_len or not (cand.endswith("/") or cand[-3:].casefold() == "%2f" or (("/" in cand or "%2f" in cand.casefold()) and raw_span.endswith("-"))):
         return cand, False
-    if not nxt or _NEXT_REF_RE.match(nxt.lstrip()) or not (mc := re.match(r"^\s*([^\s{}\"'<>\\,;]+)", nxt)): return cand, False
+    if not nxt or _NEXT_REF_RE.match(nxt.lstrip()) or not (mc := _CONT_TOK_RE.match(nxt)): return cand, False
     cont = mc.group(1)
     if (cand.endswith("/") or cand[-3:].casefold() == "%2f") and not (any(ch.isdigit() or ch in "-_./" for ch in cont.rstrip(".")) or mc.end() == len(nxt.rstrip())): return cand, False
     return _clean_inline_doi(cand + cont), False
@@ -122,30 +154,18 @@ def _scan_line_citations(rel_path: str, raw_bytes: bytes, file_sha: str, lines: 
                 atoms.append(EvidenceAtom(aid, "AMBIGUOUS_COLUMN_INTERLEAVED_DOI", _T3, (loc,),
                     metrics={"rel_path": rel_path, "line": line_no, "raw_doi": _safe_text(cand)},
                     basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no}))
-                continue
-            if err := doi_syntax_error(cand):
-                aid = "cite-" + _atom_hash("INVALID_OR_PLACEHOLDER_DOI", rel_path, line_no, s_pos, cand)
-                atoms.append(EvidenceAtom(aid, "INVALID_OR_PLACEHOLDER_DOI", _T5, (loc,),
-                    metrics={"rel_path": rel_path, "line": line_no, "raw_doi": _safe_text(cand), "reason": err},
-                    basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "reason": err}))
-                continue
-            if not (recs := meta_store.get(norm, ())):
-                continue
-            if ret_recs := [r for r in recs if r.get("retracted")]:
-                notices = [r["retraction_notice"] for r in ret_recs if r.get("retraction_notice")]
-                aid = "cite-" + _atom_hash("RETRACTED_CITATION_REFERENCE", rel_path, line_no, s_pos, norm)
-                atoms.append(EvidenceAtom(aid, "RETRACTED_CITATION_REFERENCE", _T5, (loc,),
-                    metrics={"rel_path": rel_path, "line": line_no, "doi": norm, "notices": [_safe_text(x) for x in notices]},
-                    basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "doi": norm, "retraction_notice": _safe_text(notices[0]) if notices else ""}))
-            elif not any(r.get("status") == "found" for r in recs) and any(r.get("status") == "not_found" and r.get("authoritative") for r in recs) and not any(r.get("status") == "error" for r in recs):
-                aid = "cite-" + _atom_hash("UNRESOLVED_DOI_404", rel_path, line_no, s_pos, norm)
-                atoms.append(EvidenceAtom(aid, "UNRESOLVED_DOI_404", _T5, (loc,), metrics={"rel_path": rel_path, "line": line_no, "doi": norm},
-                    basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "doi": norm}))
+            elif atom := _emit_doi_atom(rel_path, line_no, s_pos, loc, cand, norm, meta_store):
+                atoms.append(atom)
     if em:
         full_tok = em.group(1).strip(); url_tok = re.sub(r"^doi\s*:\s*", "", full_tok, flags=re.IGNORECASE).strip()
         low_url, (nxt_idx, nxt_raw) = url_tok.casefold(), _next_content_entry(lines, idx); nxt_l = nxt_raw.lstrip()
-        cont_pat = (r"^(?:10\.\d{4,9}(?:/|%2[Ff])|https?://(?:dx\.)?doi\.org/10\.(?:\d{4,9}(?:/|%2[Ff])|\s*$))" if not low_url else r"^10\.\d{4,9}(?:/|%2[Ff])" if low_url.endswith("doi.org/") else r"^/10\.\d{4,9}(?:/|%2[Ff])" if low_url.endswith("doi.org") else r"^org/10\.\d{4,9}(?:/|%2[Ff])" if low_url.endswith("doi.") else r"^doi\.org/10\.\d{4,9}(?:/|%2[Ff])" if low_url.endswith("dx.") else "")
-        if not ((cont_pat and re.match(cont_pat, nxt_l, re.IGNORECASE)) or (not low_url and nxt_idx >= 0 and _EOL_DOI_INTRO_RE.fullmatch(nxt_l))):
+        cont_pat = (r"^(?:10\.\d{4,9}(?:/|%2[Ff])|https?://(?:dx\.)?doi\.org/10\.(?:\d{4,9}(?:/|%2[Ff])|\d{0,9}\s*$))" if not low_url else r"^10\.\d{4,9}(?:/|%2[Ff])" if low_url.endswith("doi.org/") else r"^/10\.\d{4,9}(?:/|%2[Ff])" if low_url.endswith("doi.org") else r"^org/10\.\d{4,9}(?:/|%2[Ff])" if low_url.endswith("doi.") else r"^doi\.org/10\.\d{4,9}(?:/|%2[Ff])" if low_url.endswith("dx.") else "")
+        reg_j = (_join_reg_split(nxt_l.rstrip(), _next_content_line(lines, nxt_idx), page_uris) if (not low_url and nxt_idx >= 0 and re.fullmatch(r"10\.\d{0,9}", nxt_l.rstrip())) else "")
+        if reg_j:
+            rtok = nxt_l.rstrip(); ns, tgt_ln, r_norm = nxt_raw.find(rtok), nxt_idx + 1, normalize_doi(reg_j)
+            loc = _line_loc(rel_path, raw_bytes, file_sha, tgt_ln, ns, ns + len(rtok), rtok, r_norm or f"{rel_path}:L{tgt_ln}:eol_doi")
+            if atom := _emit_doi_atom(rel_path, tgt_ln, ns, loc, reg_j, r_norm, meta_store): atoms.append(atom)
+        elif not ((cont_pat and re.match(cont_pat, nxt_l, re.IGNORECASE)) or (not low_url and nxt_idx >= 0 and _EOL_DOI_INTRO_RE.fullmatch(nxt_l))):
             pre1 = line[:em.start()].rstrip()
             il_bm = (re.search(rf"(?<![:/A-Za-z0-9_.])({'/' if low_url.endswith('doi.org') else ''}10\.\d{{4,9}}(?:/|%2[Ff])[^\s{{}}\"'<>\\,;]+)[.,;)]*\s*$", nxt_raw)
                      if (low_url.endswith(("doi.org/", "doi.org")) and nxt_idx >= 0 and len(pre1) >= 24 and pre1[-1] in ".,;)" and not _NEXT_REF_RE.match(nxt_l) and not _UNNUM_REF_RE.match(nxt_l)) else None)
@@ -230,16 +250,7 @@ def _scan_line_hygiene_and_arxiv(rel_path: str, raw_bytes: bytes, file_sha: str,
 
 
 def _stat_clause_with_prev(lines: list[str], idx: int, target: str, start: int, end: int) -> str:
-    prev = _prev_content_line(lines, idx) if idx > 0 else ""
-    pr, pfx = prev.rstrip(), target[:start]
-    prev_tail = re.split(r"[.;!?)]", pr)[-1].strip() if pr else ""
-    if prev_tail and not pr.endswith((".", ";", ")", "!", "?")) and (
-        pfx.count("(") > pfx.count(")") or pr.endswith((":", "(", ",", "-"))
-        or ((_FWER_MULT_RE.search(prev_tail) or _FDR_MULT_RE.search(prev_tail)) and not _PDF_STAT_RE.search(prev_tail))
-    ):
-        lead = prev_tail + " "
-        return _local_stat_clause(lead + target, len(lead) + start, len(lead) + end)
-    return _local_stat_clause(target, start, end)
+    return _stat_clause_ctx(lines, idx, target, start, end, stop_fn=lambda ln: not ln.strip() or _is_meta_header(ln) or bool(_PDF_STOP_RE.match(ln.lstrip())), cur_stop=bool(_PDF_STOP_RE.match(target.lstrip())))
 
 
 def _scan_line_statcheck(rel_path: str, raw_bytes: bytes, file_sha: str, lines: list[str], idx: int, line: str,
