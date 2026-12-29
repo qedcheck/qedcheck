@@ -4,7 +4,7 @@ import json, re
 from typing import Any
 from ...core.extractors import extract_token
 from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, ProbeResult, SealedCorpus, SourceLocator
-from ..arxiv_tex_math.citation_checks import _TEX_DOI_PATTERNS, _add_meta, _clean_inline_doi, _is_meta_json, _safe_text, doi_syntax_error, normalize_doi
+from ..arxiv_tex_math.citation_checks import _TEX_DOI_PATTERNS, _add_meta, _clean_inline_doi, _is_confirmed_404, _is_meta_json, _safe_text, doi_syntax_error, normalize_doi
 from ..arxiv_tex_math.rate_grim_checks import scan_rate_grim_inconsistencies
 from ..arxiv_tex_math.regression_grimmer_checks import scan_regression_and_grimmer
 from ..arxiv_tex_math.table_stats_checks import _GRIM_PROSE_RES, _GRIM_UNIT_RE, _STAT_RE, _atom_hash, _eval_stat_match, _grim_check, _stat_clause_ctx
@@ -99,16 +99,16 @@ def _emit_doi_atom(rel_path: str, line_no: int, s_pos: int, loc: SourceLocator, 
             metrics={"rel_path": rel_path, "line": line_no, "raw_doi": _safe_text(cand), "reason": err},
             basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "reason": err})
     if not (recs := meta_store.get(norm, ())): return None
+    sn = _safe_text(norm)
     if ret_recs := [r for r in recs if r.get("retracted")]:
         notices = [r["retraction_notice"] for r in ret_recs if r.get("retraction_notice")]
         aid = "cite-" + _atom_hash("RETRACTED_CITATION_REFERENCE", rel_path, line_no, s_pos, norm)
         return EvidenceAtom(aid, "RETRACTED_CITATION_REFERENCE", _T5, (loc,),
-            metrics={"rel_path": rel_path, "line": line_no, "doi": norm, "notices": [_safe_text(x) for x in notices]},
-            basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "doi": norm, "retraction_notice": _safe_text(notices[0]) if notices else ""})
-    if not any(r.get("status") == "found" for r in recs) and any(r.get("status") == "not_found" and r.get("authoritative") for r in recs) and not any(r.get("status") == "error" for r in recs):
+            metrics={"rel_path": rel_path, "line": line_no, "doi": sn, "notices": [_safe_text(x) for x in notices]},
+            basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "doi": sn, "retraction_notice": _safe_text(notices[0]) if notices else ""})
+    if _is_confirmed_404(recs):
         aid = "cite-" + _atom_hash("UNRESOLVED_DOI_404", rel_path, line_no, s_pos, norm)
-        return EvidenceAtom(aid, "UNRESOLVED_DOI_404", _T5, (loc,), metrics={"rel_path": rel_path, "line": line_no, "doi": norm},
-            basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "doi": norm})
+        return EvidenceAtom(aid, "UNRESOLVED_DOI_404", _T5, (loc,), metrics={"rel_path": rel_path, "line": line_no, "doi": sn}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "doi": sn})
     return None
 
 def _rejoin_wrapped_doi(lines: list[str], idx: int, line: str, raw_span: str, cand: str, e_pos: int, page_uris: tuple[str, ...] = ()) -> tuple[str, bool]:
@@ -132,8 +132,8 @@ def _rejoin_wrapped_doi(lines: list[str], idx: int, line: str, raw_span: str, ca
 def _scan_line_citations(rel_path: str, raw_bytes: bytes, file_sha: str, lines: list[str], idx: int, line: str,
                          meta_store: Mapping[str, list[dict[str, Any]]], page_uris: tuple[str, ...] = (),
                          consumed_spans: dict[int, list[tuple[int, int]]] | None = None) -> list[EvidenceAtom]:
-    atoms, seen, line_no, skip_spans = [], set(), idx + 1, (consumed_spans.get(idx, ()) if consumed_spans else ())
-    overlaps_consumed = lambda a, b: any(max(a, cs) < min(b, ce) for cs, ce in skip_spans)
+    atoms, seen, line_no, matched_spans = [], set(), idx + 1, list(consumed_spans.get(idx, ()) if consumed_spans else ())
+    overlaps_consumed = lambda a, b: any(max(a, cs) < min(b, ce) for cs, ce in matched_spans)
     em = _EOL_DOI_INTRO_RE.search(line)
     if em and overlaps_consumed(em.start(1), em.end(1)): em = None
     scan_line = line[:em.start()] if em else line
@@ -141,13 +141,13 @@ def _scan_line_citations(rel_path: str, raw_bytes: bytes, file_sha: str, lines: 
         for m in pat.finditer(scan_line):
             g_idx = grp if grp is not None else next(i for i, g in enumerate(m.groups(), 1) if g is not None)
             raw_span, s_pos = m.group(g_idx), m.start(g_idx)
-            if raw_span.rstrip().endswith(":") or overlaps_consumed(s_pos, m.end(g_idx)):
-                continue
+            if raw_span.rstrip().endswith(":") or overlaps_consumed(s_pos, m.end(g_idx)): continue
             cand, is_interleaved = _rejoin_wrapped_doi(lines, idx, scan_line, raw_span, _clean_inline_doi(raw_span), m.end(g_idx), page_uris)
-            if not cand or cand.casefold() == "doi" or (norm := normalize_doi(cand)) in seen:
-                continue
-            seen.add(norm)
+            if not cand or cand.casefold() == "doi": continue
             raw_tok, e_pos = (cand, s_pos + len(cand)) if raw_span.startswith(cand) else (raw_span, m.end(g_idx))
+            matched_spans.append((s_pos, max(e_pos, m.end(g_idx))))
+            if (norm := normalize_doi(cand)) in seen: continue
+            seen.add(norm)
             loc = _line_loc(rel_path, raw_bytes, file_sha, line_no, s_pos, e_pos, raw_tok, norm or f"{rel_path}:L{line_no}")
             if is_interleaved:
                 aid = "cite-" + _atom_hash("AMBIGUOUS_COLUMN_INTERLEAVED_DOI", rel_path, line_no, s_pos, cand)
@@ -226,7 +226,7 @@ def _scan_line_hygiene_and_arxiv(rel_path: str, raw_bytes: bytes, file_sha: str,
         recs = meta_store.get(f"10.48550/arxiv.{arxiv_id}", ())
         reason = ("arxiv_invalid_month" if mm < 1 or mm > 12
                   else "arxiv_sequence_overflow" if yy <= 25 and seq > 28000
-                  else "arxiv_not_found" if (recs and not any(r.get("status") == "found" for r in recs) and any(r.get("status") == "not_found" for r in recs) and not any(r.get("status") == "error" for r in recs))
+                  else "arxiv_not_found" if _is_confirmed_404(recs, allow_sealed=True)
                   else "")
         if reason:
             tok = m.group(0)

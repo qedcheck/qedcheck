@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from ...core.extractors import extract_token
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
-from .table_stats_checks import _GRIM_N_HDR_RE, _INT_N_END, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment
+from .table_stats_checks import _GRIM_N_HDR_RE, _INT_N_END, _TOTAL_HDR_RE, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment
 
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _EXCL_RE = re.compile(
@@ -24,7 +24,8 @@ _EXCL_RE = re.compile(
     r"pass@\d+|hit@\d+|±|\\pm",
     re.I,
 )
-_TBL_EXCL_RE = re.compile(r"\brate\b", re.I)
+_TBL_EXCL_RE = re.compile(r"\b(?:rate|share|proportion|distribution|composition)\b|%\s+of\s+total", re.I)
+_PLAIN_PCT_RE = re.compile(r"^\+?\d+(?:\.\d+)?$")
 _VS_RE = re.compile(r"\b(?:vs\.?|versus)\b", re.I)
 _THRESH_PFX_RE = re.compile(r"(?:\b(?:exceeds?|exceeding|below|above|under|over|at\s+least|at\s+most|span|spans?|spanning)\b|[<>]=?|\\(?:ge|le|geq|leq|geqslant|leqslant))\s*(?:\\textbf\{|\$)?\s*$", re.I)
 _EXPLICIT_FRAC_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*\(\s*(?:\\texttt\s*\{\s*|\$)?\d+\s*/\s*\d+")
@@ -96,6 +97,46 @@ def _emit_rate_atom(rel_path: str, loc_n: SourceLocator, loc_p: SourceLocator, w
     )
 
 
+def _extract_pct_tok(cell: Any) -> str:
+    if not cell.had_pct or not cell.locator or cell.had_dollar:
+        return ""
+    raw = cell.raw_token.strip() if cell.raw_token else ""
+    if raw:
+        return raw.lstrip("+") if _PLAIN_PCT_RE.fullmatch(raw) else ""
+    if cell.val is None:
+        return ""
+    cand = cell.text.strip()
+    cand = cand[:-2].strip() if cand.endswith(r"\%") else (cand[:-1].strip() if cand.endswith("%") else cand)
+    return cand.lstrip("+") if _PLAIN_PCT_RE.fullmatch(cand) else ""
+
+
+def _is_column_share(rows: tuple[tuple[Any, ...], ...], nj: int, pj: int) -> bool:
+    explicit_total: int | None = None
+    pairs: list[tuple[int, str, Fraction]] = []
+    for row in rows:
+        if row and _TOTAL_HDR_RE.fullmatch(row[0].text.strip()):
+            if nj < len(row) and row[nj].raw_token and row[nj].raw_token.strip().isdigit():
+                explicit_total = int(row[nj].raw_token.strip())
+            continue
+        if nj >= len(row) or pj >= len(row) or not row[nj].locator:
+            continue
+        ntok = row[nj].raw_token.strip() if row[nj].raw_token else ""
+        ptok = _extract_pct_tok(row[pj]) if ntok.isdigit() else ""
+        if not ntok.isdigit() or (n_r := int(ntok)) <= 0 or not ptok:
+            continue
+        pairs.append((n_r, ptok, Fraction(ptok)))
+    if len(pairs) < 2:
+        return False
+    n_total = explicit_total if (explicit_total and explicit_total > 0) else sum(n_r for n_r, _, _ in pairs)
+    if n_total <= 0:
+        return False
+    matches = sum(
+        1 for n_r, ptok, pct_f in pairs
+        if abs(Fraction(100 * n_r, n_total) - pct_f) <= Fraction(1, 2 * 10**_dec_places(ptok)) + Fraction(1, 20)
+    )
+    return matches >= 2
+
+
 def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[EvidenceAtom]:
     """Scan .tex, .csv, and .txt/.pdf_pages.txt for percentage/sample-size rate-GRIM incompatibilities."""
     low = rel_path.casefold()
@@ -107,24 +148,30 @@ def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[Evid
         n_cols = [j for j, h in enumerate(tbl.headers) if _GRIM_N_HDR_RE.fullmatch(h.text)]
         if not n_cols:
             continue
-        nj = n_cols[0]
-        for row in tbl.rows:
-            if nj >= len(row) or not row[nj].raw_token or not row[nj].locator or not row[nj].raw_token.strip().isdigit():
+        n_col_set = set(n_cols)
+        ncols = max((len(tbl.headers), *(len(r) for r in tbl.rows)), default=0)
+        for pj in range(ncols):
+            if pj in n_col_set:
                 continue
-            if any("±" in c.text or r"\pm" in c.text for c in row):
+            hdr = tbl.headers[pj].text if pj < len(tbl.headers) else ""
+            if _EXCL_RE.search(hdr) or _TBL_EXCL_RE.search(hdr):
                 continue
-            n_val = int(row[nj].raw_token.strip())
-            for pj, cell in enumerate(row):
-                if pj == nj or not cell.had_pct or not cell.raw_token or not cell.locator:
+            nj = max((j for j in n_cols if j < pj), default=(n_cols[0] if len(n_cols) == 1 else None))
+            if nj is None or _is_column_share(tbl.rows, nj, pj):
+                continue
+            for row in tbl.rows:
+                if nj >= len(row) or pj >= len(row) or not row[nj].raw_token or not row[nj].locator or not row[nj].raw_token.strip().isdigit():
                     continue
-                hdr = tbl.headers[pj].text if pj < len(tbl.headers) else ""
-                if _EXCL_RE.search(hdr) or _TBL_EXCL_RE.search(hdr):
+                if any("±" in c.text or r"\pm" in c.text for c in row):
                     continue
-                if witness := check_rate_grim(n_val, cell.raw_token):
-                    key = (row[nj].locator.coord, cell.locator.coord)
+                pct_tok = _extract_pct_tok(row[pj])
+                if not pct_tok:
+                    continue
+                if witness := check_rate_grim(int(row[nj].raw_token.strip()), pct_tok):
+                    key = (row[nj].locator.coord, row[pj].locator.coord)
                     if key not in seen:
                         seen.add(key)
-                        atoms.append(_emit_rate_atom(rel_path, row[nj].locator, cell.locator, witness))
+                        atoms.append(_emit_rate_atom(rel_path, row[nj].locator, row[pj].locator, witness))
 
     if low.endswith((".tex", ".txt")):
         is_tex = low.endswith(".tex")

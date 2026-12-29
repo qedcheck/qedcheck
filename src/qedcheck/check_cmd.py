@@ -1,12 +1,16 @@
 from __future__ import annotations
 
-import json
-import os
+import http.client, json, os, time
 from pathlib import Path, PurePosixPath
-import time
 from typing import Any
 
 from . import api
+from .check_support import (
+    build_check_coverage,
+    collect_sealed_metadata_dois,
+    enrich_artifacts_online,
+    extract_corpus_citation_targets,
+)
 from .core.manifest import build_corpus_manifest
 from .core.schema import ForensicTier
 
@@ -95,6 +99,13 @@ def _format_atom_message(atom: Any) -> str:
         return f"Recomputed sum {m.get('actual_sum')} differs from reported {m.get('expected_value')} (tol +/-{m.get('eps')})"
     if kind == "RETRACTED_CITATION_REFERENCE":
         return f"Cited DOI {m.get('doi')} is marked retracted"
+    if kind == "UNRESOLVED_DOI_404":
+        return f"Cited DOI {m.get('doi')} returned 404 (not found in authoritative registry)"
+    if kind == "CITATION_METADATA_MISMATCH":
+        axes = ", ".join(str(x) for x in (m.get("mismatch_axes") or ()))
+        return f"Citation metadata mismatch for DOI {m.get('doi')} ({axes})" if axes else f"Citation metadata mismatch for DOI {m.get('doi')}"
+    if kind == "INVALID_OR_PLACEHOLDER_DOI":
+        return f"Invalid or placeholder DOI {m.get('raw_doi')!r} ({m.get('reason')})"
     if kind == "UNRESOLVED_COMPILED_CITATION_MARKER":
         return f"Unresolved compiled citation marker {m.get('marker')!r}"
     if kind == "INVALID_OR_UNRESOLVED_ARXIV_ID":
@@ -138,13 +149,19 @@ def _try_extract_pdfs(artifacts: dict[str, bytes], mode: str) -> tuple[dict[str,
         ]
 
 
-def _analyzed_pack_ids(probe_result: Any) -> list[str]:
+def _analyzed_pack_ids(probe_result: Any, *, injected_meta_name: str = "") -> list[str]:
     analyzed: list[str] = []
     for pack in (probe_result.metadata or {}).get("packs") or ():
         meta = pack.get("metadata") or {}
         pid = str(pack.get("pack_id") or "")
         tier = str(meta.get("tier") or "")
         if pid == "pdf_forensics" and not meta.get("scanned_page_files") and not meta.get("scanned_vector_files"):
+            continue
+        if (
+            pid == "arxiv_tex_math" and injected_meta_name and meta.get("scanned_meta_files") == [injected_meta_name]
+            and not any(meta.get(k) for k in ("scanned_tex_files", "scanned_claim_files", "scanned_bib_files", "scanned_csv_files", "scanned_py_files"))
+            and int(meta.get("vector_file_count", 0) or 0) < 2
+        ):
             continue
         if tier and tier != ForensicTier.T0_NO_DATA_OR_EMPTY.value:
             analyzed.append(pid)
@@ -155,15 +172,18 @@ def _tool_error(msg: str, version: str, target: str) -> tuple[dict[str, Any], in
     return {"version": version, "target": target, "status": "TOOL_ERROR", "error": msg, "exit_code": 2}, 2
 
 
-def run_check_command(args: Any, version: str) -> tuple[dict[str, Any], int]:
+def run_check_command(args: Any, version: str, *, citation_opener: Any = None) -> tuple[dict[str, Any], int]:
     t0 = time.perf_counter()
     target = Path(args.target)
+    online = bool(getattr(args, "online", False))
+    mailto = str(getattr(args, "mailto", "") or "")
     if args.docker and not args.bundle:
         return _tool_error("--docker requires --bundle <dir>", version, str(target))
     if not target.exists():
         return _tool_error(f"Input path not found: {target}", version, str(target))
 
     skipped: list[str] = []
+    online_stats: dict[str, Any] = {}
     try:
         if target.is_file():
             if target.is_symlink():
@@ -172,13 +192,33 @@ def run_check_command(args: Any, version: str) -> tuple[dict[str, Any], int]:
         else:
             raw_artifacts, skipped = collect_safe_dir_files(target)
         artifacts, warnings = _try_extract_pdfs(raw_artifacts, getattr(args, "extract_pdf", "auto"))
+        packs_arg = getattr(args, "packs", "auto")
+        targets = extract_corpus_citation_targets(artifacts, packs=packs_arg)
+        pre_covered = collect_sealed_metadata_dois(artifacts)
+        has_sealed_meta_input = bool(pre_covered)
+        uncovered_count = len(set(targets) - pre_covered)
+        if online:
+            artifacts, online_stats, online_warnings = enrich_artifacts_online(
+                artifacts, mailto=mailto, opener=citation_opener, packs=packs_arg,
+            )
+            warnings.extend(online_warnings)
+            dois_detected = int(online_stats.get("dois_detected", len(targets)))
+        else:
+            dois_detected = len(targets)
+        injected_meta_name = str(online_stats.get("injected_artifact") or "")
         manifest_bytes = json.dumps(build_corpus_manifest(artifacts), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
         corpus = api.ingest(artifacts, manifest_bytes=manifest_bytes)
-        probe_res = api.probe(corpus, probe_packs=args.packs)
-    except (OSError, ValueError, RuntimeError) as exc:
+        probe_res = api.probe(corpus, probe_packs=packs_arg)
+    except (OSError, ValueError, RuntimeError, http.client.HTTPException) as exc:
         return _tool_error(str(exc), version, str(target))
 
-    analyzed_packs = _analyzed_pack_ids(probe_res)
+    coverage = build_check_coverage(
+        artifacts, probe_res, dois_detected=dois_detected, online=online,
+        online_stats=online_stats, has_sealed_meta_input=has_sealed_meta_input,
+        dois_unverified=(0 if online else uncovered_count),
+    )
+
+    analyzed_packs = _analyzed_pack_ids(probe_res, injected_meta_name=injected_meta_name)
     discrepancies = [a for a in probe_res.atoms if a.tier in {ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY, ForensicTier.T6_DECLARED_MODELS_REFUTED}]
     obstacles = [a for a in probe_res.atoms if a.tier == ForensicTier.T4_UNRESOLVED_OR_ENVIRONMENT_OBSTACLE]
 
@@ -235,6 +275,7 @@ def run_check_command(args: Any, version: str) -> tuple[dict[str, Any], int]:
         "verified_refutations": verified_refutations,
         "warnings": warnings,
         "skipped_count": len(skipped),
+        "coverage": coverage,
         "findings": findings,
     }
     if bundle_dir:
@@ -247,6 +288,8 @@ def register_check_subparser(sub: Any) -> None:
     chk.add_argument("target", help="File or directory to inspect")
     chk.add_argument("--packs", default="auto")
     chk.add_argument("--extract-pdf", choices=("auto", "true", "false"), default="auto")
+    chk.add_argument("--online", action="store_true", help="Query Crossref/DataCite/OpenAlex for DOIs and arXiv IDs found in input (default: offline)")
+    chk.add_argument("--mailto", default=os.environ.get("QEDCHECK_MAILTO", ""), help="Contact email for polite Crossref/OpenAlex API pools when --online is set")
     chk.add_argument("--bundle", default="", help="Optional output directory for a standalone verify.py bundle (copies raw files)")
     chk.add_argument("--docker", action="store_true", help="Replay formal Lean 4/SMT proofs inside Docker (requires --bundle)")
     chk.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON")
@@ -277,6 +320,29 @@ def render_check_text(payload: dict[str, Any]) -> str:
         f"Status: {payload['status']} "
         f"({payload['discrepancy_count']} discrepancy(s), {payload['generated_obligations']} obligation(s), formal replay: {formal_note})"
     )
+    cov = payload.get("coverage") or {}
+    if cov:
+        parts = [
+            f"{cov[k]} {lbl}"
+            for k, lbl in (
+                ("pdf_pages", "PDF page(s)"), ("pdf_vector_files", "vector file(s)"),
+                ("tables_extracted", "table(s)"), ("statcheck_tests", "statcheck test(s)"),
+                ("table_n_pct_cells", "n(%) cell(s)"), ("dois_detected", "DOI/arXiv ref(s)"),
+                ("code_files", "code file(s)"), ("workbooks", "workbook(s)"),
+            )
+            if cov.get(k)
+        ]
+        mode = cov.get("citation_lookup") or "offline"
+        if mode == "online" and (cov.get("online_resolved") or cov.get("online_not_found") or cov.get("online_errors")):
+            mode_str = f"online: {cov.get('online_resolved', 0)} resolved, {cov.get('online_not_found', 0)} not found, {cov.get('online_errors', 0)} error(s)"
+        else:
+            mode_str = mode
+        lines.append(f"Coverage: {', '.join(parts) if parts else 'none'} (citation lookup: {mode_str})")
+        unverified = cov.get("unverified_surfaces") or ()
+        if "online_citation_lookup" in unverified:
+            lines.append(f"  Note: offline mode skipped online retraction/404 lookup for {cov.get('dois_unverified', cov.get('dois_detected', 0))} DOI/arXiv ref(s); pass --online to query Crossref/DataCite/OpenAlex.")
+        if "cross_artifact_code_and_source_data" in unverified:
+            lines.append("  Note: standalone manuscript only (no source code, logs, or .xlsx Source Data provided; cross-artifact checks not applicable).")
     if payload.get("bundle_dir"):
         lines.append(f"Bundle: {payload['bundle_dir']} (contains raw input copies; verify offline: python {payload['bundle_dir']}/verify.py)")
     return "\n".join(lines)
