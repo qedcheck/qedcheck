@@ -4,7 +4,7 @@ message: "If you use qedcheck in your research or editorial workflow, please cit
 type: software
 authors:
   - name: "qedcheck contributors"
-version: 0.1.4
+version: 0.1.5
 date-released: "2026-12-29"
 license: MIT
 repository-code: "https://github.com/qedcheck/qedcheck"

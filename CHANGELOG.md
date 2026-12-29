@@ -2,6 +2,16 @@
 
 All notable changes to `qedcheck` are documented in this file.
 
+## [0.1.5] - 2026-12-29
+
+### Fixed
+- Kept additive checks active for `Unique`, `Distinct`, and `Non-overlapping` headers. Recognized `Cum.` as cumulative and stopped individual labels such as `Overlapping boxes` from suppressing sum checks across unrelated columns.
+- Restored `T5` detection for unanchored `(?)` citation markers in compiled `natbib` output. Historical linguistics, etymology, and taxonomic uncertainty markers such as `sp. (?)` remain excluded.
+- Corrected CLI messages for `TABLE_AVERAGE_DISCREPANCY` to show both averages and their tolerance in the original units. `DUPLICATE_BIBTEX_KEY` now shows the key from `bib_key`.
+
+### Changed
+- `fetch_citation_metadata` now fetches DOI metadata concurrently with a bounded `ThreadPoolExecutor`. Custom openers still run sequentially by default.
+
 ## [0.1.4] - 2026-12-29
 
 ### Added

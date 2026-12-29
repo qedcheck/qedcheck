@@ -198,10 +198,8 @@ def _scan_line_hygiene_and_arxiv(rel_path: str, raw_bytes: bytes, file_sha: str,
         tok = m.group(0)
         if tok == "(?)":
             pre_ctx = f"{prev} {line[:m.start()]}" if (prev and len(line[:m.start()].strip()) <= 8) else line[:m.start()]
-            if _CITE_ANCHOR_PRE_RE.search(pre_ctx): tier = _T5
-            elif is_ling_doc or _is_ling_q(line, m.start(), m.end()) or (not line[:m.start()].strip() and prev and _UNCERTAIN_Q_PRE_RE.search(prev)): continue
-            else: tier = _T3
-        else: tier = _T5
+            if not _CITE_ANCHOR_PRE_RE.search(pre_ctx) and (is_ling_doc or _is_ling_q(line, m.start(), m.end()) or (not line[:m.start()].strip() and prev and _UNCERTAIN_Q_PRE_RE.search(prev))): continue
+        tier = _T5
         loc = _line_loc(rel_path, raw_bytes, file_sha, line_no, m.start(), m.end(), tok, f"{rel_path}:L{line_no}:cite")
         aid = "cite-" + _atom_hash("UNRESOLVED_COMPILED_CITATION_MARKER", rel_path, line_no, m.start(), tok)
         atoms.append(EvidenceAtom(aid, "UNRESOLVED_COMPILED_CITATION_MARKER", tier, (loc,),

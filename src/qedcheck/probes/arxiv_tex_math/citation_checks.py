@@ -1,13 +1,9 @@
 from __future__ import annotations
-
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
-import json
 from pathlib import PurePosixPath
-import re
 from typing import Any, Mapping, Sequence
-import unicodedata
-import http.client, urllib.error, urllib.parse, urllib.request
-
+import http.client, json, re, unicodedata, urllib.error, urllib.parse, urllib.request
 from ...core.neutrality import check_lexical_neutrality
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
 
@@ -315,14 +311,13 @@ def _normalize_fetch_target(raw: Any) -> str:
     if m := _ARXIV_LOOKUP_RE.match(s): return f"10.48550/arxiv.{m.group(1)}{m.group(2)}.{m.group(3)}"
     return normalize_doi(s)
 
-def fetch_citation_metadata(dois: Sequence[str], *, mailto: str = "", opener: Any = None, timeout: float = 15.0) -> bytes:
-    ua = f"qedcheck/0.1.4 (mailto:{mailto})" if mailto else "qedcheck/0.1.4 (+https://github.com/qedcheck/qedcheck)"
-    open_fn, headers, out = opener or urllib.request.build_opener(), {"User-Agent": ua, "Accept": "application/json"}, {}
+def fetch_citation_metadata(dois: Sequence[str], *, mailto: str = "", opener: Any = None, timeout: float = 15.0, max_workers: int | None = None) -> bytes:
+    from ... import __version__; ua = f"qedcheck/{__version__} (mailto:{mailto})" if mailto else f"qedcheck/{__version__} (+https://github.com/qedcheck/qedcheck)"
+    headers, mq, out = {"User-Agent": ua, "Accept": "application/json"}, (f"?mailto={urllib.parse.quote(mailto, safe='')}" if mailto else ""), {}
     targets = sorted({n for d in dois if (n := _normalize_fetch_target(d)) and not doi_syntax_error(n)})
-    for doi in targets:
-        providers: list[dict[str, Any]] = []
-        qdoi, mq = urllib.parse.quote(doi, safe=""), (f"?mailto={urllib.parse.quote(mailto, safe='')}" if mailto else "")
-        auth_src = "datacite" if doi.startswith("10.48550/arxiv.") else "crossref"
+    def _fetch_one(doi: str) -> tuple[str, dict[str, Any]]:
+        open_fn, providers = (opener if opener is not None else urllib.request.build_opener()), []
+        qdoi, auth_src = urllib.parse.quote(doi, safe=""), ("datacite" if doi.startswith("10.48550/arxiv.") else "crossref")
         auth_url = f"https://api.datacite.org/dois/{qdoi}" if auth_src == "datacite" else f"https://api.crossref.org/works/{qdoi}{mq}"
         for source, url, auth in ((auth_src, auth_url, True), ("openalex", f"https://api.openalex.org/works/https://doi.org/{qdoi}{mq}", False)):
             try:
@@ -343,8 +338,12 @@ def fetch_citation_metadata(dois: Sequence[str], *, mailto: str = "", opener: An
                 providers.append({"doi": doi, "status": "error", "authoritative": auth, "source": source, "error": type(exc).__name__})
         if found := [p for p in providers if p.get("status") == "found"]:
             cr = next((p for p in found if p.get("authoritative")), found[0])
-            out[doi] = {"status": "found", "authoritative": any(p.get("authoritative") for p in found), "source": cr["source"], "title": next((p["title"] for p in found if p.get("title")), ""), "authors": next((p["authors"] for p in found if p.get("authors")), []), "year": next((p["year"] for p in found if p.get("year") is not None), None), "retracted": any(p.get("retracted") for p in providers), "retraction_notice": next((p["retraction_notice"] for p in providers if p.get("retraction_notice")), ""), "providers": providers}
-        elif any(p.get("status") == "not_found" and p.get("authoritative") for p in providers):
-            out[doi] = {"status": "not_found", "authoritative": True, "source": auth_src, "retracted": False, "providers": providers}
-        else: out[doi] = {"status": "error" if any(p.get("status") == "error" for p in providers) else "not_found", "authoritative": False, "source": "openalex", "retracted": False, "providers": providers}
+            return doi, {"status": "found", "authoritative": any(p.get("authoritative") for p in found), "source": cr["source"], "title": next((p["title"] for p in found if p.get("title")), ""), "authors": next((p["authors"] for p in found if p.get("authors")), []), "year": next((p["year"] for p in found if p.get("year") is not None), None), "retracted": any(p.get("retracted") for p in providers), "retraction_notice": next((p["retraction_notice"] for p in providers if p.get("retraction_notice")), ""), "providers": providers}
+        if any(p.get("status") == "not_found" and p.get("authoritative") for p in providers):
+            return doi, {"status": "not_found", "authoritative": True, "source": auth_src, "retracted": False, "providers": providers}
+        return doi, {"status": "error" if any(p.get("status") == "error" for p in providers) else "not_found", "authoritative": False, "source": "openalex", "retracted": False, "providers": providers}
+    workers = ((min(6, len(targets)) if opener is None else 1) if max_workers is None else max(1, min(int(max_workers), len(targets)))) if targets else 1
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool: out.update(pool.map(_fetch_one, targets))
+    else: out.update(_fetch_one(doi) for doi in targets)
     return (json.dumps(out, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")

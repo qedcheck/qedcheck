@@ -60,9 +60,15 @@ def test_issue16_linguistic_uncertainty_q_vs_compiled_citations():
     t5_doc, all_doc = _probe_pdf_txt(doc_ling)
     assert t5_doc == [] and all_doc == []
 
-    # Unanchored standalone prose uncertainty (?) downgrades to T3 (0 T5 / CLI PASS)
-    t5_un, all_un = _probe_pdf_txt("%% PAGE 1\nHomo erectus (?) migrated northward.\n")
-    assert t5_un == [] and len(all_un) == 1 and all_un[0].tier == _T3
+    # Unanchored natbib \citep{missing} compiled prose (?) MUST emit T5
+    t5_un, all_un = _probe_pdf_txt(
+        "%% PAGE 1\nOur method outperforms prior baselines (?) on ImageNet.\n"
+        "As shown in recent work (?), convergence is guaranteed.\n"
+    )
+    assert len(t5_un) == 2 and all(
+        a.tier == _T5 and a.atom_kind == "UNRESOLVED_COMPILED_CITATION_MARKER" for a in t5_un
+    )
+    assert len(all_un) == 2
 
     # Real compiled citation errors MUST remain T5 (even alongside code pointers, linguistics, or line wraps)
     for broken in (

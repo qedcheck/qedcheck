@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 import http.client, json, os, time
+from fractions import Fraction
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import api
-from .check_support import (
-    build_check_coverage,
-    collect_sealed_metadata_dois,
-    enrich_artifacts_online,
-    extract_corpus_citation_targets,
-)
+from .check_support import (build_check_coverage, collect_sealed_metadata_dois,
+                            enrich_artifacts_online, extract_corpus_citation_targets)
 from .core.manifest import build_corpus_manifest
 from .core.schema import ForensicTier
 
@@ -80,6 +77,10 @@ def _format_atom_location(atom: Any) -> str:
     return "(corpus)"
 
 
+def _fmt_frac(f: Fraction) -> str:
+    return str(f.numerator) if f.denominator == 1 else f"{float(f):.4g}"
+
+
 def _format_atom_message(atom: Any) -> str:
     kind = atom.atom_kind
     m = atom.metrics or {}
@@ -95,7 +96,12 @@ def _format_atom_message(atom: Any) -> str:
         pmin, pmax = m.get("computed_p_min"), m.get("computed_p_max")
         rng = f"[{pmin:.4g}, {pmax:.4g}]" if isinstance(pmin, float) and isinstance(pmax, float) else ""
         return f"{m.get('stat_kind')}({m.get('df')})={m.get('stat_value')}, p {m.get('reported_op')} {m.get('reported_p')} conflicts with recomputed p in {rng}"
-    if kind in {"TABLE_MARGINAL_SUM_DISCREPANCY", "TABLE_AVERAGE_DISCREPANCY", "TABLE_PERCENTAGE_SUM_DISCREPANCY"}:
+    if kind == "TABLE_AVERAGE_DISCREPANCY" and (cnt := int(m.get("count") or 0)) > 0:
+        rec_s = _fmt_frac(Fraction(str(m["actual_sum"])) / cnt)
+        rep_s = _fmt_frac(Fraction(str(m["expected_value"])) / cnt)
+        tol = Fraction(str(m["eps"])) / cnt
+        return f"Recomputed average {rec_s} (sum {m.get('actual_sum')}/{cnt}) differs from reported {rep_s} (tol +/-{tol})"
+    if kind in {"TABLE_MARGINAL_SUM_DISCREPANCY", "TABLE_PERCENTAGE_SUM_DISCREPANCY"}:
         return f"Recomputed sum {m.get('actual_sum')} differs from reported {m.get('expected_value')} (tol +/-{m.get('eps')})"
     if kind == "RETRACTED_CITATION_REFERENCE":
         return f"Cited DOI {m.get('doi')} is marked retracted"
@@ -113,7 +119,7 @@ def _format_atom_message(atom: Any) -> str:
     if kind == "ANACHRONISTIC_PREPRINT_VENUE":
         return f"Anachronistic arXiv citation year {m.get('year')} (pre-1991)"
     if kind == "DUPLICATE_BIBTEX_KEY":
-        return f"Duplicate BibTeX key {m.get('key')!r}"
+        return f"Duplicate BibTeX key {m.get('bib_key') or m.get('key')!r}"
     if kind == "CODE_METRIC_DEFAULT_SUCCESS_BIAS":
         return f"Missing outcome key {m.get('key')!r} defaults to True via .{m.get('method', 'get')}() (verify missing-record handling)"
     if kind == "CODE_SEM_DIVIDED_BY_N":
@@ -128,15 +134,11 @@ def _format_atom_message(atom: Any) -> str:
 
 def _try_extract_pdfs(artifacts: dict[str, bytes], mode: str) -> tuple[dict[str, bytes], list[str]]:
     raw_pdfs = [p for p in sorted(artifacts) if p.casefold().endswith(".pdf")]
-    if not raw_pdfs or mode == "false":
-        if raw_pdfs and mode == "false":
-            unextracted = [p for p in raw_pdfs if f"{p}_pages.txt" not in artifacts and f"{p}_vectors.json" not in artifacts]
-            if unextracted:
-                return artifacts, [f"PDF text extraction disabled for: {', '.join(unextracted)}"]
-        return artifacts, []
     pending = {p: artifacts[p] for p in raw_pdfs if f"{p}_pages.txt" not in artifacts and f"{p}_vectors.json" not in artifacts}
     if not pending:
         return artifacts, []
+    if mode == "false":
+        return artifacts, [f"PDF text extraction disabled for: {', '.join(pending)}"]
     try:
         from .probes.pdf_forensics.extract import prepare_pdf_artifacts
         extracted = prepare_pdf_artifacts(pending)
