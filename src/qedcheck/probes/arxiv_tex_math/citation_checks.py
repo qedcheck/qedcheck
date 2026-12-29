@@ -13,7 +13,8 @@ from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
 
 _T5, _T4 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY, ForensicTier.T4_UNRESOLVED_OR_ENVIRONMENT_OBSTACLE
 _DOI_SYNTAX = re.compile(r"^10\.\d{4,9}/\S+$")
-_PLACEHOLDERS = ("...", "***", "/xxx", "/tbd", "/placeholder", "/pending")
+_PLACEHOLDER_SEG_RE = re.compile(r"(?:^|[/._-])(?:xxx+|tbd|todo|placeholder|pending)(?:$|[/._-])")
+_GLUED_PMID_RE = re.compile(r"(?i)(?<=[A-Za-z0-9])(?:PMID|PMCID)\s*(?::[\s\d]*|$)$")
 _DOI_TITLE_TOKEN = re.compile(r"[^\s.,;:!?\"'()\[\]_\-\u2010\u2011\u2012\u2013\u2014\u2212]+", re.UNICODE)
 _AUTHOR_LIST_TRAILERS = ("et al.", "et al", "et.al.", "and others", "& al.", "& al")
 _AUTHOR_LIST_SEPARATOR = re.compile(r"\s*(?:;|\band\b|&)\s*", re.IGNORECASE)
@@ -43,7 +44,7 @@ def normalize_doi(raw: Any) -> str:
     return s.casefold()
 
 def _clean_inline_doi(raw: str) -> str:
-    s = raw.strip().rstrip(",;:")
+    s = _GLUED_PMID_RE.sub("", raw.strip()).rstrip(",;:")
     if s.endswith(".") and not s.endswith(".."): s = s[:-1]
     while s.endswith(")") and s.count(")") > s.count("("): s = s[:-1]
     return s
@@ -52,8 +53,10 @@ def doi_syntax_error(doi: Any) -> str:
     norm = normalize_doi(doi)
     if not norm: return "doi_missing"
     if not _DOI_SYNTAX.match(norm): return "doi_syntax_invalid"
-    reg = norm.split("/", 1)[0][3:]
-    return "doi_placeholder" if (reg and set(reg) == {"0"}) or any(m in norm for m in _PLACEHOLDERS) else ""
+    reg, suffix = norm.split("/", 1)
+    reg = reg[3:]
+    is_ph = (reg and set(reg) == {"0"}) or "..." in suffix or "***" in suffix or bool(_PLACEHOLDER_SEG_RE.search(suffix))
+    return "doi_placeholder" if is_ph else ""
 
 def canonical_title_tokens(text: Any) -> tuple[str, ...]:
     raw = str(text or "").replace(r"\&", "&").replace(r"\_", "_").replace(r"\%", "%").replace("~", " ")
@@ -294,7 +297,7 @@ def _normalize_fetch_target(raw: Any) -> str:
     return normalize_doi(s)
 
 def fetch_citation_metadata(dois: Sequence[str], *, mailto: str = "", opener: Any = None, timeout: float = 15.0) -> bytes:
-    ua = f"qedcheck/0.1.0 (mailto:{mailto})" if mailto else "qedcheck/0.1.0 (+https://github.com/qedcheck/qedcheck)"
+    ua = f"qedcheck/0.1.3 (mailto:{mailto})" if mailto else "qedcheck/0.1.3 (+https://github.com/qedcheck/qedcheck)"
     open_fn, headers, out = opener or urllib.request.build_opener(), {"User-Agent": ua, "Accept": "application/json"}, {}
     targets = sorted({n for d in dois if (n := _normalize_fetch_target(d)) and not doi_syntax_error(n)})
     for doi in targets:

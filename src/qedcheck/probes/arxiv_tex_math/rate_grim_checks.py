@@ -16,7 +16,12 @@ _EXCL_RE = re.compile(
     r"drop|gain|ci|confidence|mean|average|avg|std|sd|se|sem|median|iqr|accuracy|f1|auc|auroc|"
     r"bleu|rouge|recall|precision|ndcg|mrr|nominal|alpha|type[\s-]*i|fpr|fdr|within|agree|"
     r"recovers?|recovery|spread|threshold|upper\s+limit|lower\s+limit|clopper|bound|interval|"
-    r"bootstrap)\b|pass@\d+|hit@\d+|±|\\pm",
+    r"bootstrap|costs?|prices?|revenues?|budgets?|expenses?|expenditures?|spending|fees?|salaries|"
+    r"salary|incomes?|profits?|savings?|latenc(?:y|ies)|runtimes?|durations?|throughputs?|"
+    r"memor(?:y|ies)|bandwidth)\b|(?:increas|decreas|reduc|improv|declin)(?:e|ed|es|ing)\s+(?:by|from)\b|"
+    r"\b(?:reduced|decreased|declined|dropped|changed|gained|fell)\s+by\b|"
+    r"\b(?:relative|fold|percent(?:age)?)\s+(?:increase|decrease|reduction|change|drop|gain)\b|"
+    r"pass@\d+|hit@\d+|±|\\pm",
     re.I,
 )
 _TBL_EXCL_RE = re.compile(r"\brate\b", re.I)
@@ -24,7 +29,7 @@ _VS_RE = re.compile(r"\b(?:vs\.?|versus)\b", re.I)
 _THRESH_PFX_RE = re.compile(r"(?:\b(?:exceeds?|exceeding|below|above|under|over|at\s+least|at\s+most|span|spans?|spanning)\b|[<>]=?|\\(?:ge|le|geq|leq|geqslant|leqslant))\s*(?:\\textbf\{|\$)?\s*$", re.I)
 _EXPLICIT_FRAC_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*\(\s*(?:\\texttt\s*\{\s*|\$)?\d+\s*/\s*\d+")
 _RANGE_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*(?:--|[\u2013\u2014]|\bto\b)\s*(?:\$|\d)")
-_N_PAT = r"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{\s*[Nn]\s*\}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{1,4})(?![\d,]|\\[,;! ]|\{\s*,\s*\}\d)|\bof\s+(?P<n2>\d{1,4})(?![\d,]|\\[,;! ]|\{\s*,\s*\}\d)\s+(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b)"
+_N_PAT = r"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{\s*[Nn]\s*\}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{1,4})(?!(?:\d|,\d|,\s+\d{3}(?![.\d]|\s*\\?%))|\\[,;! ]|\{\s*,\s*\}\d)|\bof\s+(?P<n2>\d{1,4})(?!(?:\d|,\d|,\s+\d{3}(?![.\d]|\s*\\?%))|\\[,;! ]|\{\s*,\s*\}\d)\s+(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b)"
 _PCT_PAT = r"(?<!\[)(?P<pct>\d{1,2}\.\d{1,4})\s*(?:\\?%)"
 _MID_NP = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:\[\]\n]){0,48}?)"
 _MID_PN = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:,.\[\]\n]){0,32}?)"
@@ -126,7 +131,7 @@ def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[Evid
         ext_id = "tex_line_v1" if is_tex else "code_line_v1"
         file_sha = sha256(raw_bytes).hexdigest()
         for line_no, raw_line in enumerate(raw_bytes.decode("utf-8", errors="strict").splitlines(), 1):
-            if raw_line.startswith(("# source_pdf=", "%% PAGE ")):
+            if raw_line.startswith(("# source_pdf=", "# page_uris=", "%% PAGE ")):
                 continue
             text = _strip_tex_comment(raw_line) if is_tex else raw_line
             for pat in _RATE_PROSE_RES:

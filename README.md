@@ -6,7 +6,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![arXiv:2612.38572](https://img.shields.io/badge/arXiv-2612.38572-b31b1b.svg)](https://arxiv.org/abs/2612.38572)
 
-> **Try Live in Browser (0 install, 0 bytes stored):** [https://qed.signalpassai.com](https://qed.signalpassai.com) — paste any `arXiv ID` or `GitHub repo` (`owner/repo`), or view a [1-click live evaluation-harness bug demo (`OpenPhysics-Bench`)](https://qed.signalpassai.com/?scan=OpenRSI-Foundation%2Fopenphysics-bench).  
+> **Try Live in Browser (0 install, 0 bytes stored):** [https://qed.signalpassai.com](https://qed.signalpassai.com) — paste any `arXiv ID` or `GitHub repo` (`owner/repo`), or view a [1-click live evaluation-harness bug demo (`OpenPhysics-Bench`)](https://qed.signalpassai.com/?scan=OpenRSI-Foundation%2Fopenphysics-bench).
 > **Paper & 31 Signed Z3 + Lean 4.37.1 Dossiers:** [`arXiv:2612.38572`](https://arxiv.org/abs/2612.38572) · [`qedcheck/ai-scientist-audit-2026`](https://github.com/qedcheck/ai-scientist-audit-2026)
 
 Formal theorem provers verify that conclusions follow from premises. **`QEDCheck` checks whether the empirical numbers in your manuscript actually match its tables, denominators, formulas, and citations.**

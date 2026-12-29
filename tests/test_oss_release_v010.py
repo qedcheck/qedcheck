@@ -32,6 +32,7 @@ def test_oss_release_files_lf_neutrality_and_privacy():
         ROOT / "action.yml", ROOT / ".github" / "workflows" / "ci.yml",
         ROOT / ".github" / "workflows" / "release.yml",
         ROOT / "examples" / "github-workflows" / "paper-preflight.yml", BENCH_SCRIPT, Path(__file__).resolve(),
+        ROOT / "tests" / "test_v013_precision_and_pdf_regressions.py",
     ]
     for path in required:
         assert path.is_file(), path

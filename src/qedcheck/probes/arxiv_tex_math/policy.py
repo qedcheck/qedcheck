@@ -37,12 +37,12 @@ def _obstacle(rel_path: str, exc: Exception) -> EvidenceAtom:
     )
 
 
-def _scan_tex_file(rel_path: str, raw_bytes: bytes) -> tuple[list[EvidenceAtom], list[FormalObligation]]:
+def _scan_tex_file(rel_path: str, raw_bytes: bytes, counts: dict[str, int] | None = None) -> tuple[list[EvidenceAtom], list[FormalObligation]]:
     dbm_atoms, dbm_obs = scan_dbm_addition_discrepancy(rel_path, raw_bytes)
     iv_atoms, iv_obs = scan_empty_interval_bounds(rel_path, raw_bytes)
     zden_atoms = scan_literal_zero_denominator(rel_path, raw_bytes)
     hyp_atoms = scan_divergent_hyp2f1(rel_path, raw_bytes)
-    ts_atoms, ts_obs = scan_table_and_stats({rel_path: raw_bytes})
+    ts_atoms, ts_obs = scan_table_and_stats({rel_path: raw_bytes}, counts=counts)
     return [*dbm_atoms, *iv_atoms, *zden_atoms, *hyp_atoms, *ts_atoms], [*dbm_obs, *iv_obs, *ts_obs]
 
 
@@ -62,6 +62,11 @@ class ArxivTexMathProbePack:
         scanned_meta_files: list[str] = []
         scanned_py_files: list[str] = []
         vector_count = 0
+        stat_counts: dict[str, int] = {
+            "statcheck_unadjusted_evaluated": 0,
+            "statcheck_adjusted_evaluated": 0,
+            "table_n_pct_cells_evaluated": 0,
+        }
 
         for rel_path in sorted(corpus.artifacts):
             raw_bytes = corpus.artifacts[rel_path]
@@ -71,8 +76,8 @@ class ArxivTexMathProbePack:
                 (scanned_tex_files if is_tex else scanned_csv_files).append(rel_path)
                 try:
                     file_atoms, file_obs = (
-                        _scan_tex_file(rel_path, raw_bytes)
-                        if is_tex else scan_table_and_stats({rel_path: raw_bytes})
+                        _scan_tex_file(rel_path, raw_bytes, counts=stat_counts)
+                        if is_tex else scan_table_and_stats({rel_path: raw_bytes}, counts=stat_counts)
                     )
                     rg_atoms, rg_obs = scan_regression_and_grimmer({rel_path: raw_bytes})
                     rate_atoms = scan_rate_grim_inconsistencies(rel_path, raw_bytes)
@@ -136,5 +141,6 @@ class ArxivTexMathProbePack:
                 "vector_file_count": vector_count,
                 "finding_count": len(atoms),
                 "obligation_count": len(obligations),
+                **stat_counts,
             },
         )

@@ -2,6 +2,17 @@
 
 All notable changes to `qedcheck` are documented in this file.
 
+## [0.1.3] - 2026-12-29
+
+### Fixed
+- **Prose GRIM & rate-GRIM precision (Issues #1, #2, #5)**: Expanded `_GRIM_UNIT_RE` with continuous physical/measurement units (excluding count-ambiguous calendar terms) across enclosing clauses without splitting on colons; excluded relative-change constructions (`increased/decreased/reduced by/from`) and non-headcount financial/continuous nouns in `rate_grim_checks.py` while keeping level assertions (`reached`, `increased to`) active; guarded `_N_PAT` against comma-thousands and thin-space thousands truncation (`52,000`, `52, 000`).
+- **Statcheck multiplicity, lookahead & line-wrap sync (Issues #6, #12)**: Updated both `val` and `p` lookaheads in `_STAT_RE` and synchronized `_PDF_STAT_RE` from `_STAT_RE`; rejoined line-wrapped test statistics (`t(...)`, `F(...)`, `chi2(...)`) across adjacent lines in both `.tex` and extracted PDF pages while preserving exact first-line source locators; added clause-bounded FWER (`Tukey's HSD`, `Bonferroni`, `Holm`, `Scheffe`, `Dunnett`, `Sidak`, `Games-Howell`, `post-hoc`) and FDR/adjusted-p guards (`STATCHECK_MULTIPLICITY_ADJUSTED`, `T3`) while still flagging impossible downward FWER values and domain errors.
+- **PDF extraction, rotated-text layout safety & DOI line-wrap recovery (Issues #7, #8, #9, #10, #11)**: Excluded non-upright/rotated margin words from horizontal row clustering and enforced monotonic non-empty crop bounds in `_extract_page_text` so pages with rotated labels never fail with negative crop heights; stripped terminal zero-space glued `PMID:`/`PMCID:` suffixes before punctuation stripping in `_clean_inline_doi`; replaced substring placeholder matching with delimiter-bounded segments so real journal DOIs like `10.1109/TBDATA.2019.2923243` pass; rejoined EOL `10.`, `doi.org/`, `https://doi.` + `org/...`, and `https://dx.` + `doi.org/...` wraps and classified mid-line bare `10.xxxx/` column-interleaved wraps via embedded page URI headers (`# page_uris=`) or structured-suffix checks (`AMBIGUOUS_COLUMN_INTERLEAVED_DOI`, `T3`); added asymmetric page-1 sidebar gutter detection, character-level subscript `(df)` baseline reassembly, and thin-curve PLOS ONE table rule recovery with `n (%)` cell verification counts.
+- **Unified Python AST checks (Issues #3, #4)**: Added camelCase/snake_case identifier tokenization, sqrt/power guards, branch-safe `std`/`len` provenance, and non-SEM ratio suppression (`cv`, `rsd`, `sd_of_means`, distinct operands) for `CODE_SEM_DIVIDED_BY_N`; added statement-ordered and short-circuit (`and`/`or`/ternary) dominating guard tracking with mutation invalidation, expanded outcome key matching (`valid`, `match`, `harmful`, etc.), and hostile-safe UI setting filtering for `CODE_METRIC_DEFAULT_SUCCESS_BIAS`.
+
+### Added
+- Paired positive/negative regression suite (`tests/test_v013_precision_and_pdf_regressions.py`) covering Issues #1-#12, table `n (%)` verification, rotated-text PDF extraction, and optional external blind-PDF corpus validation.
+
 ## [0.1.2] - 2026-12-22
 
 ### Fixed
