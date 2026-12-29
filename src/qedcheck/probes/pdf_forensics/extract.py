@@ -267,7 +267,20 @@ def _extract_page_text(page: Any, bands: Sequence[tuple[float, float, float, flo
             cands.append((sr - 2 * cr, gx, sr, cr_body))
         return max(cands, key=lambda t: t[0])
     best = _scan_gutters(range(42, 59))
-    if best[0] <= 0 or best[2] < 8:
+    short_ok = False
+    if best[0] > 0 and 4 <= best[2] < 8 and len(rows) <= 16 and best[3] == 0:
+        gx0, f_bands = best[1], [(b[1], b[3]) for b in bands if b[0] < best[1] - 15.0 and b[2] > best[1] + 15.0]
+        nb = [r for r in rows if not any(y0 - 2.0 <= 0.5 * (min(float(w["top"]) for w in r) + max(float(w["bottom"]) for w in r)) <= y1 + 2.0 for y0, y1 in f_bands)]
+        _cross = lambda r: any(float(w["x0"]) < gx0 < float(w["x1"]) for w in r) or bool((ls := [w for w in r if float(w["x1"]) <= gx0]) and (rs := [w for w in r if float(w["x0"]) >= gx0]) and min(float(w["x0"]) for w in rs) - max(float(w["x1"]) for w in ls) < 8.0)
+        srows = [(r, ls, rs) for r in nb if (ls := [w for w in r if float(w["x1"]) <= gx0 - 2.0]) and (rs := [w for w in r if float(w["x0"]) >= gx0 + 2.0]) and min(float(w["x0"]) for w in rs) - max(float(w["x1"]) for w in ls) >= 8.0]
+        if len(srows) >= 4 and sum(1 for r in nb if _cross(r)) <= 1:
+            sy0, sy1 = min(float(r[0]["top"]) for r, _, _ in srows), max(float(r[0]["bottom"]) for r, _, _ in srows)
+            prose = sum(1 for _, ls, rs in srows for lt, rt in (("".join(str(w.get("text") or "") for w in ls), "".join(str(w.get("text") or "") for w in rs)),) if len(ls) >= 2 and len(rs) >= 2 and len(lt) >= 12 and len(rt) >= 12 and sum(c.isalpha() for c in lt) >= 6 and sum(c.isalpha() for c in rt) >= 6)
+            col_kv = sum(1 for _, ls, _ in srows if str(ls[-1].get("text") or "").rstrip().endswith(":"))
+            lx0, lx1 = min(float(w["x0"]) for _, ls, _ in srows for w in ls), max(float(w["x1"]) for _, ls, _ in srows for w in ls)
+            rx0, rx1 = min(float(w["x0"]) for _, _, rs in srows for w in rs), max(float(w["x1"]) for _, _, rs in srows for w in rs)
+            short_ok = (prose >= 4 and col_kv * 2 < len(srows) and not any(_cross(r) for r in nb if sy0 - 2.0 <= float(r[0]["top"]) <= sy1 + 2.0) and lx0 <= 0.22 * pw and rx1 >= 0.75 * pw and lx1 - lx0 >= 0.22 * pw and rx1 - rx0 >= 0.22 * pw and rx0 - lx1 <= 0.20 * pw)
+    if (best[0] <= 0 or best[2] < 8) and not short_ok:
         asym = _scan_gutters(range(18, 42))
         if asym[0] <= 0 or asym[2] < 8 or asym[3] != 0: return raw_txt()
         best = asym
