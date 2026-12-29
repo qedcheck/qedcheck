@@ -12,7 +12,7 @@
 Formal theorem provers verify that conclusions follow from premises. **`QEDCheck` checks whether the empirical numbers in your manuscript actually match its tables, denominators, formulas, and citations.**
 
 - Pure-Python stdlib core (`pip install .` runs with zero third-party dependencies).
-- Local-only for all verification commands (network access occurs only when you explicitly run `fetch` or `fetch-citations`; zero telemetry).
+- Local-only by default for all verification commands (network access occurs only when you explicitly pass `--online` to `check`, or run `fetch` / `fetch-citations`; zero telemetry).
 - Emits standalone, content-addressed verification bundles (`verify.py`) with optional offline `Lean 4 + Z3 + cvc5` proof replay.
 
 ---
@@ -118,7 +118,7 @@ Set `fail-on-discrepancy: "true"` once you have verified the summary output on y
 
 ```bash
 qedcheck --version
-qedcheck check <file-or-dir> [--json] [--bundle out.bundle] [--extract-pdf auto|true|false] [--exit-zero]
+qedcheck check <file-or-dir> [--online] [--json] [--bundle out.bundle] [--extract-pdf auto|true|false] [--exit-zero]
 qedcheck list-packs
 qedcheck fetch-citations --bib refs.bib --out citations_metadata.json
 qedcheck extract-pdf --input paper.pdf --out sealed_dir/

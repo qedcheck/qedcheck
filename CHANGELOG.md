@@ -2,6 +2,19 @@
 
 All notable changes to `qedcheck` are documented in this file.
 
+## [0.1.4] - 2026-12-29
+
+### Added
+- **Transparent coverage summary in `qedcheck check`**: Added structured `coverage` telemetry to JSON output (`pdf_pages`, `pdf_vector_files`, `tables_extracted`, `statcheck_tests`, `statcheck_unadjusted`, `statcheck_adjusted`, `table_n_pct_cells`, `dois_detected`, `dois_unverified`, `citation_lookup`, `online_resolved`, `online_not_found`, `online_errors`, `code_files`, `workbooks`, `unverified_surfaces`) and concise ASCII/`cp437`-safe `Coverage:` and `Note:` lines in terminal output, making explicit when offline citation lookup was skipped or when standalone manuscripts lack code or `.xlsx` Source Data.
+- **Opt-in `--online` citation lookup on `qedcheck check`**: Added `--online` and `--mailto` (offline by default with zero network calls). When enabled, extracts valid DOIs and valid-syntax arXiv IDs matching active probe packs across `.pdf_pages.txt`, `.tex`, and `.bib`, queries Crossref/DataCite/OpenAlex for uncached references only, seals fetched metadata into a non-colliding companion `*_citations_metadata.json` artifact before `api.ingest` so `--bundle` outputs stay self-contained and offline-verifiable, and reports network/API errors as warnings without aborting checks.
+- **CSV percentage `rate_grim` parity**: Enabled table-level `GRIM_RATE_INCONSISTENCY` checks on `.csv` percentage cells (including PDF-extracted tables) with exact `csv_rc_v1` locator round-tripping, nearest-preceding `N`-column pairing for multi-arm tables, and exact subgroup-share column detection (`n_r / n_total == pct_r`).
+
+### Fixed
+- **Dense PDF vector geometry timeouts & text-probe starvation (Issue #13)**: Replaced quadratic line chaining and crosshair matching with spatial-hash `O(M)` lookups (`vector_extract.py`) with fail-closed budget guards, added `O((H+V) log V)` 2D table-edge grouping, and isolated dense vector pages so manuscript text probes (`statcheck`, DOI, GRIM) always complete.
+- **Wrapped & percent-encoded DOI handling (Issues #14, #18, #19, #21)**: Pointed `raw_doi` and locators to next-line malformed DOI tokens after bare `DOI:`; enabled single-pass percent-decoding for `%2F` DOIs with strict syntax full-matching; split short trailing two-column PDF pages and classified interleaved EOL `https://doi.org/` wraps cleanly; rejoined PDF line wraps inside DOI registrant prefixes (`10.114\n5/...`, `DOI:\n10.114\n5/...`, bracketed forms) while rejecting bare fractions and dates.
+- **GRIM/GRIMMER, linguistic marker, crossover table & statcheck precision (Issues #15, #16, #17, #22)**: Closed decimal, thousands-separator, and scientific-notation right-boundary truncation across rate-GRIM, mean-GRIM, GRIMMER, and statcheck; suppressed linguistic uncertainty `(?)` markers and downgraded unanchored prose `(?)` to `T3`; applied exact set-union bounds (`max <= Total <= sum`) for overlapping crossover/longitudinal table axes; unified bounded `O(1)` statcheck multiplicity context across coordinated clauses and continuation sentences while stopping at contrast clauses (`, whereas`, `, while`, `, but`), semicolon overrides, explicit `(unadjusted)` annotations, and table/caption boundaries.
+- **Citation metadata boundary hardening**: Added dual-registry confirmed-404 semantics, nested TeX `verbatim`/`lstlisting`/`comment` environment exclusion, overlapping PDF DOI span deduplication, `%252F` and versioned arXiv DOI lookup parity, resilient JSON/`HTTPException` handling, and neutral CLI message formatting for `UNRESOLVED_DOI_404`, `CITATION_METADATA_MISMATCH`, and `INVALID_OR_PLACEHOLDER_DOI`.
+
 ## [0.1.3] - 2026-12-29
 
 ### Fixed

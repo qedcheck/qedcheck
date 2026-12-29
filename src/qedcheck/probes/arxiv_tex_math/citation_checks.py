@@ -316,7 +316,7 @@ def _normalize_fetch_target(raw: Any) -> str:
     return normalize_doi(s)
 
 def fetch_citation_metadata(dois: Sequence[str], *, mailto: str = "", opener: Any = None, timeout: float = 15.0) -> bytes:
-    ua = f"qedcheck/0.1.3 (mailto:{mailto})" if mailto else "qedcheck/0.1.3 (+https://github.com/qedcheck/qedcheck)"
+    ua = f"qedcheck/0.1.4 (mailto:{mailto})" if mailto else "qedcheck/0.1.4 (+https://github.com/qedcheck/qedcheck)"
     open_fn, headers, out = opener or urllib.request.build_opener(), {"User-Agent": ua, "Accept": "application/json"}, {}
     targets = sorted({n for d in dois if (n := _normalize_fetch_target(d)) and not doi_syntax_error(n)})
     for doi in targets:
