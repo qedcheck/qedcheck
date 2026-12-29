@@ -9,11 +9,11 @@ from ...core.extractors import extract_token
 from ...core.obligations import compute_decimal_scale
 from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, SourceLocator
 from .table_stats_checks import (
-    _GRIM_M_HDR_RE, _GRIM_N_HDR_RE, _GRIM_UNIT_RE, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment, _tex_loc,
+    _FLOAT_END, _GRIM_M_HDR_RE, _GRIM_N_HDR_RE, _GRIM_UNIT_RE, _INT_N_END, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment, _tex_loc,
 )
 
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
-_NUM_END = r"(?![0-9eE]|\.\d)"
+_CI_NUM_END = r"(?![0-9eE]|\.\d|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])))"
 _PLAIN_NUM_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
 _SD_HDR_RE = re.compile(r"^(?:(?:[\w-]+\s+)*(?:s\.?d\.?|std\.?(?:\s*dev\.?)?|stdev|standard\s+deviation))(?:\s*\([^)]*\))?$", re.I)
 _EST_HDR_RE = re.compile(r"^(?:(?:[\w-]+\s+)*(?:estimate|est\.?|coef(?:ficient)?s?\.?|coeff\.?|beta|\\beta|β|effect(?:\s+size)?)|b)(?:\s*\([^)]*\))?$", re.I)
@@ -29,17 +29,17 @@ _CI_LO_HDR_RE = re.compile(r"^(?:(?:9[059]%?\s*)?(?:ci[\s_-]*(?:low(?:er)?|min|l
 _CI_HI_HDR_RE = re.compile(r"^(?:(?:9[059]%?\s*)?(?:ci[\s_-]*(?:upp(?:er)?|high|max|ub|ul|hi)|upper(?:\s*(?:bound|limit))?[\s_-]*(?:9[059]%?\s*)?(?:ci|limit)?|high[\s_-]+9[059]%?|(?:high|max)[\s_-]+(?:9[059]%?\s*)?ci|ub|ucl|ulci))(?:\s*\([^)]*\))?$", re.I)
 _BARE_LU_RE = re.compile(r"^(?:lower|upper)(?:\s*\([^)]*\))?$", re.I)
 _BRK_CI_RE = re.compile(r"(?:(?<![A-Za-z0-9_.])(?P<est>[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\d.%\\])\s*(?:\*+|\^\{[*†‡]+\})?\s*)?[\[(]\s*(?:\\[,;! ]|\$)*\s*(?P<lo>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*(?:,|;|--|to|\u2013)\s*(?:\\[,;! ]|\$)*\s*(?P<hi>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*[\])]")
-_N_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*[:=]\s*(?P<n>\d+){_NUM_END}|(?<![A-Za-z0-9_])[Ss]ample\s+[Ss]ize\s*[:=]\s*(?P<n2>\d+){_NUM_END})"
-_M_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage)\s*\}}|(?<![A-Za-z0-9_\\])(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage))\s*\$?\s*[:=]\s*(?P<m>[+-]?\d+\.\d+){_NUM_END})"
-_SD_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:S\.?D\.?|Std\.?(?:\s*Dev\.?)?|Stdev|s\.?d\.?)\s*\}}|(?<![A-Za-z0-9_\\])(?:SD|S\.D\.|Std\.?(?:\s*Dev\.?)?|Stdev|s\.?d\.?))\s*\$?\s*[:=]\s*(?P<sd>[+-]?\d+\.\d+){_NUM_END})"
+_N_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*[:=]\s*(?P<n>\d+){_INT_N_END}|(?<![A-Za-z0-9_])[Ss]ample\s+[Ss]ize\s*[:=]\s*(?P<n2>\d+){_INT_N_END})"
+_M_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage)\s*\}}|(?<![A-Za-z0-9_\\])(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage))\s*\$?\s*[:=]\s*(?P<m>[+-]?\d+\.\d+){_FLOAT_END})"
+_SD_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:S\.?D\.?|Std\.?(?:\s*Dev\.?)?|Stdev|s\.?d\.?)\s*\}}|(?<![A-Za-z0-9_\\])(?:SD|S\.D\.|Std\.?(?:\s*Dev\.?)?|Stdev|s\.?d\.?))\s*\$?\s*[:=]\s*(?P<sd>[+-]?\d+\.\d+){_FLOAT_END})"
 _MID = r"(?:(?!(?<![Aa]vg)(?<![Ss]td)(?<![Ss]\.[Dd])\.\s)[^;\n]){1,48}?"
 _GRIMMER_RES = (re.compile(rf"{_N_TOK}{_MID}{_M_TOK}{_MID}{_SD_TOK}"), re.compile(rf"{_N_TOK}{_MID}{_SD_TOK}{_MID}{_M_TOK}"), re.compile(rf"{_M_TOK}{_MID}{_SD_TOK}{_MID}{_N_TOK}"))
 _UNIT_PFX_RE = re.compile(r"(?:\b(?:ms|tokens?|dBm?|MHz|GHz|kHz|Hz|USD|latency)\b|%|\\\$|\$(?=\s*\d))", re.I)
 _CI_TAG = r"(?:(?P<pct>9[059])\s*\\?%\s*\$?\s*)?(?:\\(?:mathrm|text|textit)\s*\{\s*)?(?:CI|C\.I\.|confidence\s+interval)(?:\s*\})?"
-_CI_SPAN = rf"(?:\\[,;! ]|\$)*[:=]?\s*(?:\\left\s*)?[\[(]\s*(?:\\[,;! ]|\$)*\s*(?P<lo>[+-]?\d+(?:\.\d+)?){_NUM_END}\s*(?:\$|\\[,;! ])*\s*(?:,|;|--|to|\u2013)\s*(?:\\[,;! ]|\$)*\s*(?P<hi>[+-]?\d+(?:\.\d+)?){_NUM_END}\s*(?:\$|\\[,;! ])*\s*(?:\\right\s*)?[\])]"
+_CI_SPAN = rf"(?:\\[,;! ]|\$)*[:=]?\s*(?:\\left\s*)?[\[(]\s*(?:\\[,;! ]|\$)*\s*(?P<lo>[+-]?\d+(?:\.\d+)?){_CI_NUM_END}\s*(?:\$|\\[,;! ])*\s*(?:,|;|--|to|\u2013)\s*(?:\\[,;! ]|\$)*\s*(?P<hi>[+-]?\d+(?:\.\d+)?){_CI_NUM_END}\s*(?:\$|\\[,;! ])*\s*(?:\\right\s*)?[\])]"
 _EST_TAG = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*)?(?:est(?:imate)?|coef(?:ficient)?|beta|\\beta|β|effect|mean|diff(?:erence)?|slope|b|OR|aOR|HR|aHR|RR|IRR|AUC|SMD|MD)(?:\s*\}})?\s*\$?\s*[:=]\s*(?P<est>[+-]?\d+(?:\.\d+)?)(?![0-9eE%\\]|\.\d))"
 _PROSE_EST_CI_RE = re.compile(rf"{_EST_TAG}(?:\$|[,;\s(]){{1,24}}?{_CI_TAG}{_CI_SPAN}")
-_PROSE_PAR_CI_RE = re.compile(rf"(?<![A-Za-z0-9_.])(?P<est>[+-]?\d+(?:\.\d+)?)(?![0-9eE%\\]|\.\d)\s*(?:\\[,;! ]|\$)*\(\s*(?P<pct>9[059])\s*\\?%\s*\$?\s*(?:CI|C\.I\.|confidence\s+interval)\s*[:=,]?\s*[\[(]?\s*(?P<lo>[+-]?\d+(?:\.\d+)?){_NUM_END}\s*(?:,|;|--|to|\u2013)\s*(?P<hi>[+-]?\d+(?:\.\d+)?){_NUM_END}\s*[\])]?\s*\)")
+_PROSE_PAR_CI_RE = re.compile(rf"(?<![A-Za-z0-9_.])(?P<est>[+-]?\d+(?:\.\d+)?)(?![0-9eE%\\]|\.\d)\s*(?:\\[,;! ]|\$)*\(\s*(?P<pct>9[059])\s*\\?%\s*\$?\s*(?:CI|C\.I\.|confidence\s+interval)\s*[:=,]?\s*[\[(]?\s*(?P<lo>[+-]?\d+(?:\.\d+)?){_CI_NUM_END}\s*(?:,|;|--|to|\u2013)\s*(?P<hi>[+-]?\d+(?:\.\d+)?){_CI_NUM_END}\s*[\])]?\s*\)")
 _PROSE_CI_RE = re.compile(rf"{_CI_TAG}{_CI_SPAN}")
 _BAD_EST_PFX_RE = re.compile(r"(?:[=<>≤≥]|\\(?:le|leq|ge|geq)|\b(?:p|t|z|F|N|df|SE|SD|chi2|R2))\s*$", re.I)
 

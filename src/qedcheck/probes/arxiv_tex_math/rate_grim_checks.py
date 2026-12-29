@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from ...core.extractors import extract_token
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
-from .table_stats_checks import _GRIM_N_HDR_RE, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment
+from .table_stats_checks import _GRIM_N_HDR_RE, _INT_N_END, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment
 
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _EXCL_RE = re.compile(
@@ -29,7 +29,7 @@ _VS_RE = re.compile(r"\b(?:vs\.?|versus)\b", re.I)
 _THRESH_PFX_RE = re.compile(r"(?:\b(?:exceeds?|exceeding|below|above|under|over|at\s+least|at\s+most|span|spans?|spanning)\b|[<>]=?|\\(?:ge|le|geq|leq|geqslant|leqslant))\s*(?:\\textbf\{|\$)?\s*$", re.I)
 _EXPLICIT_FRAC_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*\(\s*(?:\\texttt\s*\{\s*|\$)?\d+\s*/\s*\d+")
 _RANGE_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*(?:--|[\u2013\u2014]|\bto\b)\s*(?:\$|\d)")
-_N_PAT = r"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{\s*[Nn]\s*\}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{1,4})(?!(?:\d|,\d|,\s+\d{3}(?![.\d]|\s*\\?%))|\\[,;! ]|\{\s*,\s*\}\d)|\bof\s+(?P<n2>\d{1,4})(?!(?:\d|,\d|,\s+\d{3}(?![.\d]|\s*\\?%))|\\[,;! ]|\{\s*,\s*\}\d)\s+(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b)"
+_N_PAT = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{{1,4}}){_INT_N_END}|\bof\s+(?P<n2>\d{{1,4}}){_INT_N_END}\s+(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b)"
 _PCT_PAT = r"(?<!\[)(?P<pct>\d{1,2}\.\d{1,4})\s*(?:\\?%)"
 _MID_NP = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:\[\]\n]){0,48}?)"
 _MID_PN = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:,.\[\]\n]){0,32}?)"

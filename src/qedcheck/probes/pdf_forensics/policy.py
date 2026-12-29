@@ -14,6 +14,7 @@ _T5, _T4, _T3 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY, ForensicTier.
 _BARE_DOI_RE = re.compile(r"(?<![A-Za-z0-9_.])(10\.\d{4,9}/(?:[^\s{}\"'<>\\,;]+|(?=\s*$)))")
 _EOL_DOI_INTRO_RE = re.compile(r"((?:\bdoi\s*:\s*)?https?://(?:dx\.)?doi\.(?:org/?)?|(?:\bdoi\s*:\s*)?https?://dx\.|\bdoi\s*:\s*)\s*$", re.IGNORECASE)
 _BARE_REG_SLASH_RE, _STRUCT_SUFFIX_RE, _NEXT_REF_RE = re.compile(r"^10\.\d{4,9}/$"), re.compile(r"^[A-Za-z0-9][^\s]*[/._-][A-Za-z0-9][^\s]*$"), re.compile(r"^(?:\[\d+\]|\d+\.\s+[A-Z])")
+_MALFORMED_NEXT_DOI_RE = re.compile(r"^\s*(?P<tok>(?:https?\s*:\s*//\s*(?:dx\s*\.\s*)?(?:doi\s*\.\s*org\s*(?:/\s*)?)?|(?:\bdoi\s*:\s*)?(?:dx\s*\.\s*)?doi\s*\.\s*org\s*(?:/\s*)?)(?:10\s*[.,]\s*\d{3,9}(?:\s*/\s*[^\s{}\"'<>\\,;().]+(?:\.[^\s{}\"'<>\\,;().]+|\.\s+\d+)*|\.\s*\d+)*|[^\s{}\"'<>\\,;()]*)|10\s*[.,]\s*\d{3,9}(?:\s*/\s*[^\s{}\"'<>\\,;().]+(?:\.[^\s{}\"'<>\\,;().]+|\.\s+\d+)*)+|10\s*[.,]\s*\d{4,9}(?=[.,;)]*\s*$)|(?:xxx+|tbd|todo|placeholder|pending)\b)", re.IGNORECASE)
 _PDF_STAT_RE = re.compile(_STAT_RE.pattern.replace("χ2|", "χ2|χ²|").replace("|<=|>=", "|<=|>=|≤|≥"))
 _STAT_TAG_RE = re.compile(r"(?<![A-Za-z0-9_\\])(?:t\s*\(\s*(?:df\s*=\s*)?\d+(?:\.\d+)?\s*\)|F\s*\(\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*\)|(?:χ2|χ²|chi(?:\^2|2))\s*\(\s*(?:df\s*=\s*)?\d+(?:\.\d+)?(?:\s*,\s*[Nn]\s*=\s*\d+)?\s*\)|(?:t|F|χ2|χ²|chi(?:\^2|2))\s*\(\s*(?:df\s*=\s*)?[+-]?\d[^)\n]*$)")
 _UNRESOLVED_CITE_RE = re.compile(r"\(\?(?:[,;]\s*\?)*\)|\[\?(?:[,;]\s*\?)*\]|\b(?:Table|Tab\.|Figure|Fig\.|Section|Sec\.|Equation|Eq\.|Algorithm|Alg\.|Appendix|App\.|Theorem|Thm\.|Lemma|Proposition|Prop\.|Corollary|Ref\.|Refs\.)\s*\?\?(?![?A-Za-z0-9])")
@@ -73,12 +74,16 @@ def _is_meta_header(line: str) -> bool:
     return line.startswith(("# source_pdf=", "# page_uris=", "%% PAGE ")) or bool(_PAGE_HDR_RE.fullmatch(line)) or (len(s) == 1 and s in "-\u2010\u2011\u00ad")
 
 
-def _next_content_line(lines: list[str], idx: int) -> str:
+def _next_content_entry(lines: list[str], idx: int) -> tuple[int, str]:
     for j in range(idx + 1, len(lines)):
         if _is_meta_header(lines[j]):
             continue
-        return lines[j] if lines[j].strip() else ""
-    return ""
+        return (j, lines[j]) if lines[j].strip() else (-1, "")
+    return -1, ""
+
+
+def _next_content_line(lines: list[str], idx: int) -> str:
+    return _next_content_entry(lines, idx)[1]
 
 
 def _prev_content_line(lines: list[str], idx: int) -> str:
@@ -118,15 +123,18 @@ def _rejoin_wrapped_doi(lines: list[str], idx: int, line: str, raw_span: str, ca
 
 
 def _scan_line_citations(rel_path: str, raw_bytes: bytes, file_sha: str, lines: list[str], idx: int, line: str,
-                         meta_store: Mapping[str, list[dict[str, Any]]], page_uris: tuple[str, ...] = ()) -> list[EvidenceAtom]:
-    atoms, seen, line_no = [], set(), idx + 1
+                         meta_store: Mapping[str, list[dict[str, Any]]], page_uris: tuple[str, ...] = (),
+                         consumed_spans: dict[int, list[tuple[int, int]]] | None = None) -> list[EvidenceAtom]:
+    atoms, seen, line_no, skip_spans = [], set(), idx + 1, (consumed_spans.get(idx, ()) if consumed_spans else ())
+    overlaps_consumed = lambda a, b: any(max(a, cs) < min(b, ce) for cs, ce in skip_spans)
     em = _EOL_DOI_INTRO_RE.search(line)
+    if em and overlaps_consumed(em.start(1), em.end(1)): em = None
     scan_line = line[:em.start()] if em else line
     for pat, grp in (*((p, None) for p in _TEX_DOI_PATTERNS), (_BARE_DOI_RE, 1)):
         for m in pat.finditer(scan_line):
             g_idx = grp if grp is not None else next(i for i, g in enumerate(m.groups(), 1) if g is not None)
             raw_span, s_pos = m.group(g_idx), m.start(g_idx)
-            if raw_span.rstrip().endswith(":"):
+            if raw_span.rstrip().endswith(":") or overlaps_consumed(s_pos, m.end(g_idx)):
                 continue
             cand, is_interleaved = _rejoin_wrapped_doi(lines, idx, scan_line, raw_span, _clean_inline_doi(raw_span), m.end(g_idx), page_uris)
             if not cand or cand.casefold() == "doi" or (norm := normalize_doi(cand)) in seen:
@@ -160,13 +168,23 @@ def _scan_line_citations(rel_path: str, raw_bytes: bytes, file_sha: str, lines: 
                     basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "doi": norm}))
     if em:
         full_tok = em.group(1).strip(); url_tok = re.sub(r"^doi\s*:\s*", "", full_tok, flags=re.IGNORECASE).strip()
-        low_url, nxt_l = url_tok.casefold(), _next_content_line(lines, idx).lstrip()
-        cont_pat = (r"^(?:10\.\d{4,9}/|https?://(?:dx\.)?doi\.org/10\.\d{4,9}/\S+)" if not low_url else r"^10\.\d{4,9}/" if low_url.endswith("doi.org/") else r"^/10\.\d{4,9}/" if low_url.endswith("doi.org") else r"^org/10\.\d{4,9}/" if low_url.endswith("doi.") else r"^doi\.org/10\.\d{4,9}/" if low_url.endswith("dx.") else "")
-        if not (cont_pat and re.match(cont_pat, nxt_l, re.IGNORECASE)):
-            rep_tok, raw_doi_val = (url_tok or full_tok), ((_clean_inline_doi(url_tok) or url_tok) if url_tok else full_tok); s_pos = line.find(rep_tok, em.start(1))
-            loc = _line_loc(rel_path, raw_bytes, file_sha, line_no, s_pos, s_pos + len(rep_tok), rep_tok, f"{rel_path}:L{line_no}:eol_doi")
-            aid = "cite-" + _atom_hash("INVALID_OR_PLACEHOLDER_DOI", rel_path, line_no, s_pos, raw_doi_val)
-            atoms.append(EvidenceAtom(aid, "INVALID_OR_PLACEHOLDER_DOI", _T5, (loc,), metrics={"rel_path": rel_path, "line": line_no, "raw_doi": _safe_text(raw_doi_val), "reason": "doi_syntax_invalid"}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "reason": "doi_syntax_invalid"}))
+        low_url, (nxt_idx, nxt_raw) = url_tok.casefold(), _next_content_entry(lines, idx); nxt_l = nxt_raw.lstrip()
+        cont_pat = (r"^(?:10\.\d{4,9}/|https?://(?:dx\.)?doi\.org/10\.(?:\d{4,9}/|\s*$))" if not low_url else r"^10\.\d{4,9}/" if low_url.endswith("doi.org/") else r"^/10\.\d{4,9}/" if low_url.endswith("doi.org") else r"^org/10\.\d{4,9}/" if low_url.endswith("doi.") else r"^doi\.org/10\.\d{4,9}/" if low_url.endswith("dx.") else "")
+        if not ((cont_pat and re.match(cont_pat, nxt_l, re.IGNORECASE)) or (not low_url and nxt_idx >= 0 and _EOL_DOI_INTRO_RE.fullmatch(nxt_l))):
+            mm = (_MALFORMED_NEXT_DOI_RE.match(nxt_raw) if (not url_tok and nxt_idx >= 0 and not _NEXT_REF_RE.match(nxt_l)) else None)
+            if mm and (tok := mm.group("tok").rstrip(" \t.,;:")):
+                while tok.endswith(")") and tok.count(")") > tok.count("("): tok = tok[:-1]
+                ns, ne, tgt_ln = mm.start("tok"), mm.start("tok") + len(tok), nxt_idx + 1
+                reason = doi_syntax_error(tok) or "doi_syntax_invalid"
+                loc = _line_loc(rel_path, raw_bytes, file_sha, tgt_ln, ns, ne, tok, f"{rel_path}:L{tgt_ln}:eol_doi")
+                if consumed_spans is not None: consumed_spans.setdefault(nxt_idx, []).append((ns, ne))
+                aid = "cite-" + _atom_hash("INVALID_OR_PLACEHOLDER_DOI", rel_path, tgt_ln, ns, tok)
+                atoms.append(EvidenceAtom(aid, "INVALID_OR_PLACEHOLDER_DOI", _T5, (loc,), metrics={"rel_path": rel_path, "line": tgt_ln, "raw_doi": _safe_text(tok), "reason": reason}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": tgt_ln, "reason": reason}))
+            else:
+                rep_tok, raw_doi_val = (url_tok or full_tok), ((_clean_inline_doi(url_tok) or url_tok) if url_tok else full_tok); s_pos = line.find(rep_tok, em.start(1))
+                loc = _line_loc(rel_path, raw_bytes, file_sha, line_no, s_pos, s_pos + len(rep_tok), rep_tok, f"{rel_path}:L{line_no}:eol_doi")
+                aid = "cite-" + _atom_hash("INVALID_OR_PLACEHOLDER_DOI", rel_path, line_no, s_pos, raw_doi_val)
+                atoms.append(EvidenceAtom(aid, "INVALID_OR_PLACEHOLDER_DOI", _T5, (loc,), metrics={"rel_path": rel_path, "line": line_no, "raw_doi": _safe_text(raw_doi_val), "reason": "doi_syntax_invalid"}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "reason": "doi_syntax_invalid"}))
     return atoms
 
 
@@ -258,7 +276,7 @@ def _scan_line_statcheck(rel_path: str, raw_bytes: bytes, file_sha: str, lines: 
 def _scan_pdf_pages_txt(rel_path: str, raw_bytes: bytes, meta_store: Mapping[str, list[dict[str, Any]]],
                         counts: dict[str, int]) -> tuple[list[EvidenceAtom], list[FormalObligation]]:
     file_sha, lines = sha256(raw_bytes).hexdigest(), raw_bytes.decode("utf-8", errors="strict").splitlines()
-    atoms, obs, seen_grim, page_uris = [], [], set(), ()
+    atoms, obs, seen_grim, page_uris, consumed_spans = [], [], set(), (), {}
     for idx, line in enumerate(lines):
         line_no = idx + 1
         if line.startswith("%% PAGE "):
@@ -271,7 +289,7 @@ def _scan_pdf_pages_txt(rel_path: str, raw_bytes: bytes, meta_store: Mapping[str
             continue
         if line.startswith("# source_pdf="):
             continue
-        atoms.extend(_scan_line_citations(rel_path, raw_bytes, file_sha, lines, idx, line, meta_store, page_uris))
+        atoms.extend(_scan_line_citations(rel_path, raw_bytes, file_sha, lines, idx, line, meta_store, page_uris, consumed_spans))
         atoms.extend(_scan_line_hygiene_and_arxiv(rel_path, raw_bytes, file_sha, lines, idx, line, meta_store))
         for pat in _GRIM_PROSE_RES:
             for m in pat.finditer(line):

@@ -39,7 +39,12 @@ def _point_to_polyline_dist(px: float, py: float, pts: Sequence[Sequence[float]]
 def _dedup_markers(markers: Sequence[tuple[float, float]], tol: float = 0.5) -> list[tuple[float, float]]:
     kept: list[tuple[float, float]] = []
     for mx, my in sorted(markers):
-        if all(math.hypot(mx - kx, my - ky) > tol for kx, ky in kept):
+        for kx, ky in reversed(kept):
+            if mx - kx > tol:
+                kept.append((mx, my)); break
+            if math.hypot(mx - kx, my - ky) <= tol:
+                break
+        else:
             kept.append((mx, my))
     return kept
 
@@ -111,6 +116,8 @@ def scan_pdf_vectors_json(
         except (TypeError, ValueError, AttributeError):
             return [_obstacle(rel_path, "invalid_vector_page")]
 
+        if not has_labels or not curves_by_color:
+            continue
         for m_color in sorted(markers_by_color):
             dedup = _dedup_markers(markers_by_color[m_color])
             if len(dedup) < 8:
