@@ -131,6 +131,9 @@ def _tex_tokens(raw):
         text = env[2]
     if unsupported := re.search(r"\\begin\{([^}]+)\}", text):
         raise ValueError("unsupported_environment:" + unsupported[1])
+    # Named operators are rejected by the lexer before the parser can see the call.
+    if re.search(r"\\(?:sin|cos|tan|exp|ln|log|lg)\s*(?:\^\s*(?:\{[^{}]*\}|\d+)\s*)?(?:\\left\s*)?\(", text):
+        raise ValueError("ambiguous_function_call")
     tokens = list(_lex(text))
     if len(tokens) > 512:
         raise ValueError("token_limit")
@@ -163,6 +166,11 @@ _UNIT = re.compile(r"(?:\s|~|\\[,;!]|\\(?:mathrm|text|textrm)\s*\{)*"
 _REDUCTIO = re.compile(r"contradict|impossible|absurd|reductio", re.I)
 _NAME = r"(?:\\?[^\W\d_][^\W_]*)(?:_(?:\{(?:\\\w+\{)?\w+\}\}?|\w+))?"
 _BIND = re.compile(rf"(?<![\w\\])({_NAME})\s*(?:=|&)\s*([+-]?(?:\ufffd|{_NUMBER}(?!\d|\.\d)))")
+_SPACE = r"(?:\s|~|\\[,;:! ]|\\(?:quad|qquad)(?![a-zA-Z]))*"
+_DECLARATION = re.compile(
+    rf"(?<![\w\\])({_NAME}){_SPACE}(?:\([^()$]*\){_SPACE})?"
+    r"(?::=|\\(?:in|coloneqq|defeq|colon)(?![a-zA-Z]))"
+)
 
 
 def _context(source, a, b, formula):
@@ -190,7 +198,7 @@ def _context(source, a, b, formula):
 
 
 def _poison_binding(doc, scope, key):
-    """Invalidate the normalized symbol without parsing a damaged number."""
+    """Invalidate a normalized symbol even when its formula cannot be lowered."""
     try:
         parser = _Parser(_tex_tokens(key))
         symbol = parser.expression()
@@ -200,7 +208,14 @@ def _poison_binding(doc, scope, key):
         doc.bind(scope, symbol.name, None)
 
 
+def _read_declarations(doc, scope, text):
+    for match in _DECLARATION.finditer(text):
+        _poison_binding(doc, scope, match[1])
+
+
 def _read_bindings(doc, scope, text):
+    if doc.fmt == "latex":
+        _read_declarations(doc, scope, text)
     for m in _BIND.finditer(text):
         reason = _context(text, *m.span(), m[0])
         if reason in ("reductio_context", "ABSTAIN_REFERENCE_ROLE", "ABSTAIN_UNMEASURED", "HYPOTHETICAL"):
@@ -294,6 +309,8 @@ def _scan_tex(path, raw):
             prose.append(_inline_value(body) if inline else " ")
         for a, b, row in _tex_rows(m, body):
             formula = re.sub(r"(?<!\\)%", " ", row)
+            if not excluded:
+                _read_declarations(doc, scope, formula)
             skip = ("invalid_encoding" if invalid else "ABSTAIN_REFERENCE_ROLE" if excluded else
                     _context(source, a, b, formula))
             parsed = parse_latex_equation(formula) if skip in ("", "unit_context") else None

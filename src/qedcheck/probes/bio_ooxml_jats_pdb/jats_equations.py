@@ -10,10 +10,21 @@ from xml.parsers import expat
 from ...core.extractors import extract_token
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
 from ...equation_ast import (
-    EquationAST, EquationAbstention, EquationObligation, EquationScanResult, RatConst, Sym, _half_ulp,
+    EquationAST, EquationAbstention, EquationObligation, EquationScanResult, Expr, RatConst, Sum, Sym,
     eval_expr_interval, check_symbolic_equivalence, parse_latex_equation, parse_mathml_equation, scan_latex_equations,
 )
 from ..arxiv_tex_math import _NUMBER, _NAME, _context, _inline_value, _poison_binding, _read_bindings
+
+
+def _ground_const(expr):
+    """Use the same outward bounds for assignments and subsequent checks."""
+    pending = [expr]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (Sym, Sum)):
+            return None
+        pending.extend(v for v in vars(node).values() if isinstance(v, Expr))
+    return eval_expr_interval(expr, {})[0]
 
 
 class _Document:
@@ -26,33 +37,32 @@ class _Document:
 
     def bind(self, scope, name, number):
         bindings = self.bindings.setdefault(scope, {})
-        if number is None:
+        # Prose and table readers supply literals. Equation slots supply bounds.
+        bounds = eval_expr_interval(number, {})[0] if isinstance(number, RatConst) else number
+        if bounds is None:
             bindings[name] = None
-            return
-        values = bindings.setdefault(name, {})
-        if values is None:
-            return
-        delta = _half_ulp(number.raw)
-        if number.value not in values or delta > values[number.value][1]:
-            values[number.value] = number.raw, delta
+        elif (values := bindings.setdefault(name, set())) is not None:
+            values.add(bounds)
 
     def record(self, scope, parsed, anchor, line, coord, skip=""):
         loc = SourceLocator(self.path, self.path, self.sha, "tex_line_v1", coord=coord,
                             series_key=f"equation-{len(self.slots)+1}", raw_token=anchor)
+        assignment = False
         if parsed is None:
             skip = skip or "invalid_equation"
         elif isinstance(parsed, EquationAbstention):
             skip = parsed.reason
         elif parsed.relation in ("~=", "+/-"):
             skip = "approximate_relation"
-        elif parsed.relation == "=" and isinstance(parsed.lhs, Sym):
-            if skip == "unit_context":
-                self.bind(scope, parsed.lhs.name, None)
-            elif not skip and isinstance(parsed.rhs, RatConst):
-                self.bind(scope, parsed.lhs.name, parsed.rhs)
+        elif parsed.relation == "=" and any(isinstance(t, Sym) for t in (parsed.lhs, parsed.rhs)):
+            sym, other = (parsed.lhs, parsed.rhs) if isinstance(parsed.lhs, Sym) else (parsed.rhs, parsed.lhs)
+            bounds = _ground_const(other)
+            assignment = bounds is not None or isinstance(other, Sym)
+            if skip == "unit_context" or (bounds is not None and not skip):
+                self.bind(scope, sym.name, None if skip else bounds)
         entry = (EquationAbstention(self.sha, loc, anchor, skip, self.fmt, line) if skip else
                  EquationObligation(self.sha, loc, anchor, parsed, self.fmt, line))
-        self.slots.append((scope, entry))
+        self.slots.append((scope, entry, assignment))
 
     def _environment(self, scope):
         env = {}
@@ -61,21 +71,19 @@ class _Document:
                 if not values or len(values) != 1:
                     env.pop(name, None)
                 else:
-                    (value, (_, delta)), = values.items()
-                    env[name] = value - delta, value + delta
+                    env[name], = values
         return env
 
     def result(self):
         atoms, lowered, skipped, scopes = [], [], [], {}
-        for scope, entry in self.slots:
+        for scope, entry, assignment in self.slots:
             if isinstance(entry, EquationAbstention):
                 skipped.append(entry)
                 continue
             lowered.append(entry)
             eq = entry.ast
             sides = (eq.lhs, eq.rhs)
-            if eq.relation != "=" or (all(isinstance(t, (Sym, RatConst)) for t in sides)
-                                      and any(isinstance(t, Sym) for t in sides)):
+            if eq.relation != "=" or assignment:
                 continue
             if scope not in scopes:
                 scopes[scope] = self._environment(scope)
@@ -94,7 +102,6 @@ class _Document:
                                       basis="fact", payload={"format": self.fmt, "line": entry.line_no}))
         return EquationScanResult(tuple(atoms), tuple(lowered), tuple(skipped), len(self.slots), len(lowered), len(skipped))
 
-
 def _merge_equations(base, scans, *, analyzed=False):
     meta = dict(base.metadata)
     for key in ("equations_detected", "equations_lowered", "equations_abstained"):
@@ -107,7 +114,6 @@ def _merge_equations(base, scans, *, analyzed=False):
         meta["tier"] = ForensicTier.T1_NO_OBSERVABLE_ANOMALY.value
     return replace(base, atoms=base.atoms + extra, metadata=meta)
 
-
 def _span(text, a, b, offsets=None):
     """Single-line spans use columns, multi-line spans use the inclusive line range."""
     offsets = offsets or _offsets(text)
@@ -118,13 +124,10 @@ def _span(text, a, b, offsets=None):
     anchor = "\n".join(text[start:offsets[last] if last < len(offsets) else None].splitlines()).strip()
     return anchor, first, f"L{first}-L{last}"
 
-
 def _offsets(text):
     return [0, *(m.end() for m in re.finditer(r"\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]", text))]
 
-
 _VOID = set("area base br col embed hr img input link meta param source track wbr".split())
-
 
 class _Markup(HTMLParser):
     """Build one tree for both readers, tracking tag positions without reserializing XML."""
@@ -204,13 +207,10 @@ class _Markup(HTMLParser):
     def handle_data(self, data):
         self.tree.data(data)
 
-
 def _content(node):
     return "".join(node.itertext()).strip()
 
-
 _METADATA = {"label", "caption", "title", "attrib", "object-id", "alt-text"}
-
 
 def _formula_parts(node):
     """Retain mixed content in order, including the tail after each omitted subtree."""
@@ -232,7 +232,6 @@ def _formula_parts(node):
         parts.append(child.text or "")
         pending.extend(reversed(child))
     return "".join(parts).strip(), math, tex
-
 
 def _formula(node, parts=None):
     text, math, tex = parts or _formula_parts(node)

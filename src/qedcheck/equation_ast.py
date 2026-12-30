@@ -173,6 +173,7 @@ class _Parser:
             if isinstance(x, RatConst):
                 return RatConst(-x.value, x.raw.removeprefix("-") if x.raw.startswith("-") else "-" + x.raw)
             return Sub(RatConst(Fraction(0)), x)
+        was_grouped = self.peek in _PAIRS
         x, scripts = self.primary(), {}
         while self.peek in ("_", "^") and self.peek not in scripts:
             key = self.take()
@@ -181,6 +182,8 @@ class _Parser:
             if not isinstance(x, Sym) or not isinstance(sub, (Sym, RatConst)):
                 raise ValueError("unsupported_subscript")
             x = Sym(x.name + "_" + (sub.name if isinstance(sub, Sym) else str(sub.value)))
+        if not was_grouped and isinstance(x, Sym) and self.peek == "(":
+            raise ValueError("ambiguous_function_call")
         return Pow(x, scripts["^"]) if "^" in scripts else x
 
     def primary(self):

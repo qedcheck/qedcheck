@@ -5,7 +5,7 @@ _PM_CELL_RE, _TEX_TAB_RE, _TEX_WRAP_RE = re.compile(r"^(?:\\(?:textbf|mathbf|mat
 _TEX_RULE_RE, _TOTAL_HDR_RE, _AVG_HDR_RE, _GRP_BREAK_HDR_RE = re.compile(r"^(?:\\(?:hline|toprule|midrule|bottomrule|end(?:first)?head|end(?:last)?foot)|\\(?:cline|noalign|rowcolor|cellcolor)\s*\{[^}]*\}|\\cmidrule(?:\([^)]*\))?\s*\{[^}]*\}|\\addlinespace(?:\s*\[[^\]]*\])?)+", re.I), re.compile(r"^(?:total|sum|overall\s+total)$", re.I), re.compile(r"^(?:avg\.?|average|mean)$", re.I), re.compile(r"^(?:total|sum|overall\s+total|all|avg\.?|average|mean)$", re.I)
 _OVERLAP_AXIS_HDR_RE = re.compile(r"\b(?:stepped[\s-]*wedge|(?:control|ctrl|placebo|unexposed|pre)\s*(?:&|and|/|\+)\s*(?:intervention|treatment|exposed|active|post)|(?:intervention|treatment|exposed|active|post)\s*(?:&|and|/|\+)\s*(?:control|ctrl|placebo|unexposed|pre))\b", re.I)
 _OVERLAP_HDR_RE, _LONGITUDINAL_HDR_RE, _PCT_HDR_RE, _PCT_EXCL_RE = re.compile(_OVERLAP_AXIS_HDR_RE.pattern + r"|\b(?:(?<!non-)(?<!non\s)(?:cross-?over|overlap(?:ping)?)|multiple\s+responses?|cumulative)\b|\bcum\.(?!\w)", re.I), re.compile(r"\b(?:periods?|phases?|waves?|visits?|follow[\s-]*ups?|baseline|endline|midline|washout|time\s+\w+\s*\d+)\b", re.I), re.compile(r"\b(?:share|proportion|composition|distribution|percentage|pct)\b", re.I), re.compile(r"\b(?:accuracy|acc|score|loss|latency|win|f1|bleu|rouge|mmlu|gsm8k|error|success|pass|fail|drop|change|delta|rate)\b", re.I)
-_NON_ADD_RE, _ROW_NON_ADD_HDR_RE = re.compile(r"\b(?:mean|avg\.?|average|sd|std|stdev|se|sem|iqr|median|min|max|p|p-?value|pval|rate|ratio|accuracy|acc|f1|score|auc|auroc|bleu|rouge|perplexity|ppl|loss|latency|error|rmse|mae|mse|df|t|f|chi2|z|r|ci|year|age|pp|success|violations?|diff(?:erence)?|delta|learned|recall|precision|ndcg|mrr|fid|wer|cer)\b|pass@\d+|hit@\d+|%", re.I), re.compile(r"\b(?:mean|avg\.?|average|sd|std|stdev|se|sem|iqr|median|p|p-?value|pval|rate|ratio|accuracy|acc|f1|auc|auroc|bleu|rouge|perplexity|ppl|n|sample[\s_-]*size|year|id|df|tokens?|success|violations?)\b|%", re.I)
+_NON_ADD_RE, _ROW_NON_ADD_HDR_RE = re.compile(r"\b(?:mean|avg\.?|average|sd|std|stdev|se|sem|iqr|median|min|max|p|p-?value|pval|rate|ratio|accuracy|acc|f1|score|auc|auroc|bleu|rouge|perplexity|ppl|loss|latency|wall|runtime|elapsed|error|rmse|mae|mse|df|t|f|chi2|z|r|ci|year|age|pp|success|violations?|diff(?:erence)?|delta|learned|recall|precision|ndcg|mrr|fid|wer|cer)\b|pass@\d+|hit@\d+|%", re.I), re.compile(r"\b(?:mean|avg\.?|average|sd|std|stdev|se|sem|iqr|median|p|p-?value|pval|rate|ratio|accuracy|acc|f1|auc|auroc|bleu|rouge|perplexity|ppl|n|sample[\s_-]*size|year|id|df|tokens?|success|violations?)\b|%", re.I)
 _COL0_KEY_RE, _GRIM_N_HDR_RE, _GRIM_M_HDR_RE = re.compile(r"^(?:id|no\.?|#|index|idx|row|year|yr|date|month|day|step|epoch|round|iter|iteration|k|n|sample[\s_-]*size|subject|patient|participant|trial)$", re.I), re.compile(r"^(?:n|sample[\s_-]*size)(?:\s*\((?!.*?(?:mean|avg|average|median|std|sd))[^)]*\))?$", re.I), re.compile(r"^(?:(?:[\w\s]+\s+)?(?:mean|avg\.?|average)|m)(?:\s*(?:\([^)]*\)|[±].*|\\pm.*))?$", re.I)
 _GRIM_UNIT_RE, _INT_N_END, _FLOAT_END = re.compile(r"\b(?:tokens?|hours?|hrs?|ms|seconds?|secs?|mb|gb|kb|tb|db|dbm|usd|cost|loss|latency|rate|ratio|score|percent|pct|rounds?|accuracy|acc|auc|f1|bleu|rouge|perplexity|ppl|rmse|mae|mse|throughput|fps|runtime|mhz|ghz|khz|hz|continuous|minutes?|mins?|kg|g|mg|ug|cm|mm|km|ml|liters?|meters?|metres?|weights?|heights?|distances?|durations?|temperatures?|speeds?|velocities|concentrations?|doses?|pressures?|prices?|revenues?|incomes?|response\s+times?|reaction\s+times?)\b|%|\\\$|\$(?=\s*\d)", re.I), r"(?![0-9A-Za-z]|\.\d|,\d|,\s+\d{3}(?![0-9]|\.\d|\s*\\?%)|\\[,;! ]\s*\d|\{\s*,\s*\}\s*\d|[ \u00a0\u2009\u202f]\d{3}(?![0-9]|\.\d|\s*\\?%)|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])|\\?%))", r"(?![0-9eE]|\.\d|,\d|\\[,;! ]\s*\d|\{\s*,\s*\}\s*\d|[ \u00a0\u2009\u202f]\d{3}(?![0-9]|\.\d|\s*\\?%)|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])))"
 _GRIM_N_TOK, _GRIM_M_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d+){_INT_N_END}|(?<![A-Za-z0-9_])[Ss]ample\s+[Ss]ize\s*[:=]\s*(?P<n2>\d+){_INT_N_END})", rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage)\s*\}}|(?<![A-Za-z0-9_\\])(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage))\s*\$?\s*=\s*(?P<m>[+-]?\d+\.\d+){_FLOAT_END})"
@@ -81,9 +81,9 @@ def chi2_pvalue(x2: float, df: float) -> float:
     if df <= 0.0 or x2 < 0.0: raise ValueError("E_INVALID_CHI2_DOMAIN")
     return 1.0 if x2 == 0.0 else _reg_upper_gamma(0.5 * df, 0.5 * x2)
 @dataclass(frozen=True)
-class _Cell: text: str; raw_token: str | None; val: Fraction | None; decimals: int; locator: SourceLocator | None; had_pct: bool = False; had_dollar: bool = False; numeric_like: bool = False; src_loc: SourceLocator | None = None
+class _Cell: text: str; raw_token: str | None; val: Fraction | None; decimals: int; locator: SourceLocator | None; had_pct: bool = False; had_dollar: bool = False; numeric_like: bool = False; src_loc: SourceLocator | None = None; span: int = 1
 @dataclass(frozen=True)
-class _Table: headers: tuple[_Cell, ...]; rows: tuple[tuple[_Cell, ...], ...]
+class _Table: headers: tuple[_Cell, ...]; rows: tuple[tuple[_Cell, ...], ...]; non_additive: frozenset[int] = frozenset()
 def _tex_loc(rel_path: str, raw_bytes: bytes, file_sha: str, line_no: int, start: int, end: int, raw_token: str, key: str) -> SourceLocator:
     loc = SourceLocator(rel_path, rel_path, file_sha, "tex_line_v1", coord=f"L{line_no}@{start}:{end}", series_key=key, raw_token=raw_token)
     if extract_token(raw_bytes, loc) != raw_token: raise ValueError("E_TEX_LOCATOR_TOKEN_MISMATCH")
@@ -132,6 +132,7 @@ def _split_top_level(text: str, base: int, sep_kind: str) -> list[tuple[int, int
         if sep_kind == "cell" and depth == 0 and ch == "&": out.append((base + start, base + i)); start = i + 1
         i += 1
     return [*out, (base + start, base + n)] if start < n else out
+_CENSORED_RE = re.compile(r"^\$?\s*(?:[<>]=?|[≤≥]|\\(?:le|ge)(?:q(?:slant)?)?)\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\$?")
 def _parse_tex_tables(rel_path: str, raw_bytes: bytes) -> list[_Table]:
     file_sha, lines = sha256(raw_bytes).hexdigest(), raw_bytes.decode("utf-8", errors="strict").splitlines()
     stripped, starts, pos = [_strip_tex_comment(line) for line in lines], [], 0
@@ -158,9 +159,8 @@ def _parse_tex_tables(rel_path: str, raw_bytes: bytes) -> list[_Table]:
                     s0, e0, p2, d2 = _unwrap_tex_cell(joined, c_sp[0], c_sp[1] - 1); pct, dlr = pct or p2, dlr or d2
                 raw_sub = joined[s0:e0]; val = tok = loc = src_loc = None; dec = 0
                 pm_m = _PM_CELL_RE.fullmatch(raw_sub) if colspan == 1 else None
-                neg_m = _TEX_NEG_RE.fullmatch(raw_sub) if (colspan == 1 and not pm_m) else None
                 if pm_m and pm_m.group("pct"): pct = True
-                if neg_m: val, dec = -Fraction(neg_m.group("num")), _dec_places(neg_m.group("num"))
+                if colspan == 1 and not pm_m and (neg_m := _TEX_NEG_RE.fullmatch(raw_sub)): val, dec = -Fraction(neg_m["num"]), _dec_places(neg_m["num"])
                 elif pm_m and pm_m.group("neg"): val, dec = -Fraction(pm_m.group("mean")), _dec_places(pm_m.group("mean"))
                 else:
                     ms_off, me_off = (s0 + pm_m.start("mean"), s0 + pm_m.end("mean")) if pm_m else (s0, e0)
@@ -171,17 +171,17 @@ def _parse_tex_tables(rel_path: str, raw_bytes: bytes) -> list[_Table]:
                 is_kpct = colspan == 1 and val is None and bool(_K_PCT_TEX_RE.fullmatch(raw_sub))
                 if is_kpct and (idx := bisect_right(starts, s0) - 1) >= 0 and 0 <= (cs_c := s0 - starts[idx]) < (ce_c := e0 - starts[idx]) <= len(lines[idx]):
                     src_loc = _tex_loc(rel_path, raw_bytes, file_sha, idx + 1, cs_c, ce_c, raw_sub, f"{rel_path}:L{idx + 1}:tbl")
-                row_cells.append(_Cell(_clean_tex_label(raw_sub), tok, val, dec, loc, pct, dlr, val is not None or is_kpct or bool(_COMMA_NUM_RE.fullmatch(raw_sub)), src_loc or loc))
+                row_cells.append(_Cell(_clean_tex_label(raw_sub), tok, val, dec, loc, pct, dlr, val is not None or is_kpct or bool(_COMMA_NUM_RE.fullmatch(raw_sub)), src_loc or loc, colspan))
                 row_cells.extend(_Cell("", None, None, 0, None) for _ in range(colspan - 1))
             if any(c.text or c.val is not None for c in row_cells): parsed_rows.append(row_cells)
         while parsed_rows and sum(bool(c.text) for c in parsed_rows[-1]) <= 1 and all(c.val is None for c in parsed_rows[-1]): parsed_rows.pop()
-        if len(parsed_rows) < 2: continue
-        first_num = next((i for i, r in enumerate(parsed_rows) if any(c.numeric_like for c in r)), len(parsed_rows))
-        hdr_rows = parsed_rows[:1] if first_num == 0 else parsed_rows[:first_num]
-        if not (data_rows := parsed_rows[len(hdr_rows):]): continue
-        ncols = max(len(r) for r in parsed_rows)
-        hdrs = [hdr_rows[-1][j] if j < len(hdr_rows[-1]) and hdr_rows[-1][j].text else (hdr_rows[-2][j] if len(hdr_rows) >= 2 and j < len(hdr_rows[-2]) else _Cell("", None, None, 0, None)) for j in range(ncols)]
-        tables.append(_Table(tuple(hdrs), tuple(tuple(r) for r in data_rows)))
+        first_num = next((i for i, r in enumerate(parsed_rows) if any(c.numeric_like for c in r)), len(parsed_rows)) or 1
+        if first_num >= len(parsed_rows): continue
+        hdr_rows, ncols = parsed_rows[:first_num], max(map(len, parsed_rows))
+        while len(hdr_rows) > 1 + (hdr_rows[0][0].span == ncols) and any(_CENSORED_RE.fullmatch(c.text) for c in hdr_rows[-1]) and not any(_GRP_BREAK_HDR_RE.fullmatch(c.text) for c in hdr_rows[-1]): hdr_rows.pop()
+        hdrs = tuple(next((h[j] for h in reversed(hdr_rows) if j < len(h) and h[j].text), _Cell("", None, None, 0, None)) for j in range(ncols))
+        non_additive = frozenset(k for h in hdr_rows for j, c in enumerate(h) if c.span < ncols and _NON_ADD_RE.search(c.text) for k in range(j, j + c.span))
+        tables.append(_Table(hdrs, tuple(map(tuple, parsed_rows[len(hdr_rows):])), non_additive))
     return tables
 def _csv_rc_loc(rel_path: str, raw_bytes: bytes, file_sha: str, r_idx: int, c_idx: int, raw_cell: str) -> SourceLocator:
     loc = SourceLocator(rel_path, rel_path, file_sha, "csv_rc_v1", coord=f"{r_idx}:{c_idx}", series_key=f"{rel_path}:R{r_idx}C{c_idx}", raw_token=raw_cell)
@@ -258,6 +258,8 @@ def _is_overlap_axis(hdrs: list[str], corner: str = "") -> bool:
     return bool((corner and _OVERLAP_HDR_RE.search(corner)) or any(_OVERLAP_AXIS_HDR_RE.search(h) for h in hdrs) or sum(bool(_LONGITUDINAL_HDR_RE.search(h)) for h in hdrs) >= 2)
 def _check_axis(rel_path: str, axis: str, sum_lbl: str, title_lbl: str, data: list[_Cell], tgt: _Cell | None, pct_cells: list[_Cell], extra_key: str, atoms: list[EvidenceAtom], obs: list[FormalObligation], *, allow_sum: bool = True, overlap_axis: bool = False) -> None:
     is_tot, is_avg, res = bool(_TOTAL_HDR_RE.fullmatch(sum_lbl)), bool(_AVG_HDR_RE.fullmatch(sum_lbl)), None
+    if any(c and c.val is None and _CENSORED_RE.match(c.text) for c in (*data, *pct_cells, tgt)): return
+    data, pct_cells = [c for c in data if c.val is not None], [c for c in pct_cells if c.val is not None]
     if allow_sum and is_tot and tgt and tgt.val is not None and len(data) >= 2 and not _NON_ADD_RE.search(title_lbl) and not any(c.had_pct for c in (*data, tgt)):
         eps, s_val = (len(data) + 1) * max(_cell_hu(c) for c in (*data, tgt)), sum((c.val for c in data if c.val is not None), Fraction(0))
         if not ((overlap_axis or _OVERLAP_HDR_RE.search(title_lbl)) and all(c.val is not None and c.val >= 0 for c in data) and max(c.val for c in data if c.val is not None) - eps <= tgt.val <= s_val + eps):
@@ -295,9 +297,8 @@ def scan_table_arithmetic(rel_path: str, raw_bytes: bytes) -> tuple[list[Evidenc
             has_sum_row = len(tbl.rows) >= 3; last_row = tbl.rows[-1]; rlbl = last_row[0].text if (has_sum_row and last_row) else ""; col_ov = _is_overlap_axis([r[0].text for r in tbl.rows[:-1] if r], corner) if has_sum_row else False
             for j in range(1, ncols):
                 hdr, tgt = (tbl.headers[j].text if j < len(tbl.headers) else ""), (last_row[j] if (has_sum_row and j < len(last_row)) else None)
-                col_data = [r[j] for r in tbl.rows[:-1] if j < len(r) and r[j].val is not None] if has_sum_row else []
-                pct_cells = [r[j] for r in tbl.rows if j < len(r) and r[j].val is not None and not (_TOTAL_HDR_RE.fullmatch(r[0].text) or _AVG_HDR_RE.fullmatch(r[0].text))]
-                _check_axis(rel_path, f"t{t_idx}_col{j}", rlbl, hdr, col_data, tgt, pct_cells, "column_header", atoms, obs, overlap_axis=col_ov)
+                pct_cells = [r[j] for r in tbl.rows if j < len(r) and not (_TOTAL_HDR_RE.fullmatch(r[0].text) or _AVG_HDR_RE.fullmatch(r[0].text))]
+                _check_axis(rel_path, f"t{t_idx}_col{j}", rlbl, hdr, [r[j] for r in tbl.rows[:-1] if j < len(r)], tgt, pct_cells, "column_header", atoms, obs, allow_sum=j not in tbl.non_additive, overlap_axis=col_ov)
         if ncols >= 3:
             start_col = 0 if (all(r and r[0].val is not None for r in tbl.rows) and not _COL0_KEY_RE.fullmatch(corner)) else 1
             last_hdr = tbl.headers[-1].text if len(tbl.headers) == ncols else ""
@@ -306,9 +307,8 @@ def scan_table_arithmetic(rel_path: str, raw_bytes: bytes) -> tuple[list[Evidenc
             row_sum_ok, row_ov = not any(_ROW_NON_ADD_HDR_RE.search(h) for h in row_hdrs), _is_overlap_axis(row_hdrs, corner)
             for r_idx, row in enumerate(tbl.rows):
                 rlbl, tgt = (row[0].text if (start_col == 1 and row) else ""), (row[ncols - 1] if ncols - 1 < len(row) else None)
-                row_data = [row[j] for j in range(grp_start, ncols - 1) if j < len(row) and row[j].val is not None]
-                pct_cells = [row[j] for j in range(1, ncols) if j < len(row) and row[j].val is not None and not (j < len(tbl.headers) and (_TOTAL_HDR_RE.fullmatch(tbl.headers[j].text) or _AVG_HDR_RE.fullmatch(tbl.headers[j].text)))] if start_col == 1 else []
-                _check_axis(rel_path, f"t{t_idx}_row{r_idx}", last_hdr, rlbl, row_data, tgt, pct_cells, "row_label", atoms, obs, allow_sum=row_sum_ok, overlap_axis=row_ov)
+                pct_cells = [row[j] for j in range(1, ncols) if j < len(row) and not (j < len(tbl.headers) and (_TOTAL_HDR_RE.fullmatch(tbl.headers[j].text) or _AVG_HDR_RE.fullmatch(tbl.headers[j].text)))] if start_col == 1 else []
+                _check_axis(rel_path, f"t{t_idx}_row{r_idx}", last_hdr, rlbl, row[grp_start:ncols - 1], tgt, pct_cells, "row_label", atoms, obs, allow_sum=row_sum_ok, overlap_axis=row_ov)
     return atoms, obs
 def _eval_stat_match(rel_path: str, line_no: int, start: int, loc: SourceLocator, m: re.Match[str], local_clause: str, counts: dict[str, int] | None = None) -> EvidenceAtom | None:
     val_tok, p_tok, op = m.group("val"), m.group("p"), _OP_MAP[m.group("op")]; stat_val, p_val = float(val_tok), float(p_tok); kind, dfs, p_fn = (("t", (float(m.group("t_df1")),), lambda v, d=float(m.group("t_df1")): t_pvalue(v, d)) if m.group("t_tag") else ("F", (float(m.group("f_df1")), float(m.group("f_df2"))), lambda v, d1=float(m.group("f_df1")), d2=float(m.group("f_df2")): f_pvalue(v, d1, d2)) if m.group("f_tag") else ("chi2", (float(m.group("x_df1")),), lambda v, d=float(m.group("x_df1")): chi2_pvalue(v, d))); df_val: Any = dfs[0] if len(dfs) == 1 else list(dfs)
