@@ -261,6 +261,8 @@ def build_check_coverage(
     if has_manuscript and code_files == 0 and workbooks == 0 and not (arxiv_meta.get("scanned_claim_files") or ()):
         unverified.append("cross_artifact_code_and_source_data")
     return {
+        **{key: sum(int(m.get(key, 0) or 0) for m in by_pack.values())
+           for key in ("equations_detected", "equations_lowered", "equations_abstained")},
         "pdf_pages": pdf_pages, "pdf_vector_files": len(pdf_meta.get("scanned_vector_files") or ()),
         "tables_extracted": tables_extracted, "statcheck_unadjusted": stat_unadj,
         "statcheck_adjusted": stat_adj, "statcheck_tests": stat_unadj + stat_adj,
