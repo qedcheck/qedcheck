@@ -16,4 +16,4 @@ __all__ = [
     "register_probe_pack", "select_probe_packs", "verify_probe_pack_compliance",
 ]
 
-__version__ = "0.1.5"
+__version__ = "0.1.6"

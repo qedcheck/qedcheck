@@ -2,11 +2,17 @@
 
 All notable changes to `qedcheck` are documented in this file.
 
-## [Unreleased]
+## [0.1.6] - 2026-12-30
 
 ### Added
 - **Equation AST lowering & extraction coverage denominators** (`equation_ast.py`, `jats_equations.py`): Deterministic pure-stdlib LaTeX, Presentation/Content MathML, NISO JATS-XML, GROBID TEI-XML, and ar5iv HTML5+MathML equation lowering with explicit coverage counters (`equations_detected == equations_lowered + equations_abstained`) and abstention on ambiguous notation or unresolved XML entities.
 - **Discourse-role, experimental-modality, statistical-polarity, table-condition & report parse-back gates** (`assertion_polarity.py`, `table_ir.py`, `verify_report_projection`): Bibliography/prior-art section exclusion, unmeasured/negated experimental modality abstention, explicit `SE`/`SEM` + positive-significance gating for `mean +/- err` dispersion p-intervals, table operating-condition and value-role compatibility checks (`INCOMPATIBLE_CONDITION_OR_VALUE_ROLE`), and closed-world report projection verification (exact `Fraction` sums, IUPAC formula/entity-alias matching, and filter-predicate integrity).
+
+### Fixed
+- Preserved outward-rounded interval bounds when binding variables to ground constants for later equation checks.
+- Equation parsing now abstains with `ambiguous_function_call` for ambiguous calls, including wrapped symbols and calls with unary signs.
+- Invalidated constant bindings for variables quantified or defined with `\in`, `:=`, or `\colon`.
+- Skipped table marginal-sum checks for values censored by numeric inequalities (such as `<0.01`) and for wall-clock timings. Other additive columns remain checkable.
 
 ## [0.1.5] - 2026-12-29
 
