@@ -11,23 +11,19 @@ from operator import add, sub, mul, truediv, pow
 
 from .core.schema import EvidenceAtom, SourceLocator
 
-
 @dataclass(frozen=True)
 class RatConst:
     value: Fraction
     raw: str = ""
 
-
 @dataclass(frozen=True)
 class Sym:
     name: str
-
 
 @dataclass(frozen=True)
 class _Binary:
     left: Expr
     right: Expr
-
 
 @dataclass(frozen=True)
 class Add(_Binary): pass
@@ -38,17 +34,14 @@ class Mul(_Binary): pass
 @dataclass(frozen=True)
 class Div(_Binary): pass
 
-
 @dataclass(frozen=True)
 class Pow:
     base: Expr
     exp: Expr
 
-
 @dataclass(frozen=True)
 class Sqrt:
     arg: Expr
-
 
 @dataclass(frozen=True)
 class Sum:
@@ -57,10 +50,8 @@ class Sum:
     upper: Expr
     body: Expr
 
-
 Expr = RatConst | Sym | Add | Sub | Mul | Div | Pow | Sqrt | Sum
 RELATIONS = ("=", "<=", ">=", "<", ">", "~=", "+/-")
-
 
 @dataclass(frozen=True)
 class EquationAST:
@@ -73,7 +64,6 @@ class EquationAST:
         if self.relation not in RELATIONS:
             raise ValueError("unsupported_relation")
 
-
 @dataclass(frozen=True)
 class EquationObligation:
     source_sha256: str
@@ -83,7 +73,6 @@ class EquationObligation:
     format_name: str
     line_no: int = 0
 
-
 @dataclass(frozen=True)
 class EquationAbstention:
     source_sha256: str
@@ -92,7 +81,6 @@ class EquationAbstention:
     reason: str
     format_name: str
     line_no: int = 0
-
 
 @dataclass(frozen=True)
 class EquationScanResult:
@@ -108,9 +96,23 @@ class EquationScanResult:
                 or (len(self.obligations), len(self.abstentions)) != (self.equations_lowered, self.equations_abstained)):
             raise ValueError("equation_count_mismatch")
 
-
 _PAIRS = {"(": ")", "[": "]", "{": "}"}
 
+def _factors(expr):
+    return _factors(expr.left) + _factors(expr.right) if isinstance(expr, Mul) else [expr]
+
+def _has_differential(expr):
+    """Recognize a differential quotient anywhere in either side of a relation."""
+    if isinstance(expr, Div):
+        d = Sym("d")
+        den = expr.right.base if isinstance(expr.right, Pow) else expr.right
+        factors = _factors(den)
+        if d in factors:
+            factors.remove(d)
+            if any(isinstance(f, (Sym, Pow)) for f in factors) and any(
+                    (f.base if isinstance(f, Pow) else f) == d for f in _factors(expr.left)):
+                return True
+    return any(_has_differential(v) for v in vars(expr).values() if isinstance(v, Expr))
 
 class _Parser:
     """Recursive descent over typed leaves and operators from either notation."""
@@ -131,13 +133,14 @@ class _Parser:
         return self.tokens.pop()
 
     def equation(self, source):
-        left = self.expression()
-        op = self.take()
+        left, op = self.expression(), self.take()
         if op not in RELATIONS:
             raise ValueError("missing_relation")
         right = self.expression()
         if self.tokens:
             raise ValueError("chained_relation" if self.peek in RELATIONS else "trailing_tokens")
+        if _has_differential(left) or _has_differential(right):
+            raise ValueError("unsupported_calculus_differential")
         return EquationAST(op, left, right, source)
 
     def expression(self):
@@ -148,11 +151,15 @@ class _Parser:
 
     def product(self):
         x = self.factor()
+        after_slash = False
         while self.peek not in (None, "+", "-", ")", "]", "}", *RELATIONS):
             if self.peek in ("*", "/"):
-                x = (Mul if self.take() == "*" else Div)(x, self.factor())
-            elif isinstance(self.peek, RatConst) and isinstance(x, RatConst):
-                raise ValueError("adjacent_numbers")
+                after_slash = self.take() == "/"
+                x = (Div if after_slash else Mul)(x, self.factor())
+            elif isinstance(self.peek, RatConst):
+                raise ValueError("adjacent_numbers" if isinstance(x, RatConst) else "ambiguous_symbol_digit_adjacency")
+            elif after_slash:
+                raise ValueError("ambiguous_slash_implicit_mul")
             else:
                 x = Mul(x, self.factor())
         return x
@@ -206,7 +213,6 @@ class _Parser:
             return Sum(var.name, low, self.primary(), self.product())
         raise ValueError("unexpected_operator")
 
-
 def parse_latex_equation(raw_tex: str) -> EquationAST | EquationAbstention:
     from .probes.arxiv_tex_math import _tex_tokens
     try:
@@ -214,23 +220,19 @@ def parse_latex_equation(raw_tex: str) -> EquationAST | EquationAbstention:
     except (ValueError, RecursionError) as exc:
         return EquationAbstention(sha256(raw_tex.encode()).hexdigest(), "", raw_tex, str(exc), "latex")
 
-
 def parse_mathml_equation(elem_or_xml) -> EquationAST | EquationAbstention:
     from .probes.bio_ooxml_jats_pdb import _parse_mathml
     return _parse_mathml(elem_or_xml)
 
-
 def scan_latex_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
     from .probes.arxiv_tex_math import _scan_tex
     return _scan_tex(rel_path, raw_bytes)
-
 
 def _half_ulp(raw):
     mantissa, _, exp = raw.lower().partition("e")
     if "." not in mantissa and not exp:
         return Fraction(0)
     return Fraction(10) ** (int(exp or 0) - len(mantissa.partition(".")[2])) / 2
-
 
 def _root(x, exact, upper):
     if x < 0:
@@ -244,17 +246,14 @@ def _root(x, exact, upper):
     scale = 10**24
     return Fraction(isqrt(x.numerator * scale**2 // x.denominator) + upper, scale)
 
-
 def _integer(bounds):
     a, b = bounds
     if a != b or a.denominator != 1:
         raise ValueError("integer_required")
     return int(a)
 
-
 _OPS = {Add: add, Sub: sub, Mul: mul, Div: truediv, Pow: pow}
 Interval = tuple[Fraction, Fraction]
-
 
 def _evaluate(expr, env, exact):
     remaining = 16384
@@ -312,14 +311,11 @@ def _evaluate(expr, env, exact):
     except (ValueError, ArithmeticError, RecursionError) as exc:
         return None, str(exc)
 
-
 def eval_expr_exact(expr: Expr, env: Mapping[str, Fraction]) -> tuple[Fraction | None, str]:
     return _evaluate(expr, env, True)
 
-
 def eval_expr_interval(expr: Expr, env: Mapping[str, Interval]) -> tuple[Interval | None, str]:
     return _evaluate(expr, env, False)
-
 
 def check_symbolic_equivalence(lhs, rhs, *, allow_sympy: bool = True) -> tuple[bool | None, str]:
     if not allow_sympy:

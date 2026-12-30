@@ -128,6 +128,8 @@ def _math_tokens(node):
     if tag == "apply":
         return _apply(node)
     if tag in ("math", "mrow", "mstyle", "mpadded", "mfenced"):
+        if tag == "mfenced" and len(node) > 1 and node.get("separators", ",") != "":
+            raise ValueError("unsupported_mfenced_tuple")
         if tag == "mfenced" and (node.get("open", "("), node.get("close", ")")) not in (
                 ("(", ")"), ("[", "]"), ("{", "}")):
             raise ValueError("unsupported_fence")

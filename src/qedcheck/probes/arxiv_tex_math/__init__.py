@@ -96,7 +96,9 @@ def _lex(text):
             name = t[1:]
             if name in ("left", "right", "displaystyle", "quad", "qquad", ",", ";", "!", " ", ":"):
                 continue
-            if name in ("mathrm", "text", "textrm", "mathbf", "mathit", "operatorname"):
+            if name in ("mathrm", "textrm", "operatorname"):
+                yield "upright"
+            elif name in ("text", "mathbf", "mathit"):
                 yield "wrap"
             elif name in _GREEK.values():
                 yield Sym(name)
@@ -122,7 +124,7 @@ def _tex_tokens(raw):
         if text.startswith(a) and text.endswith(b):
             text = text[len(a):-len(b)]
             break
-    if env := re.fullmatch(r"\\begin\{(equation\*?)\}(.*?)\\end\{\1\}", text, re.S):
+    if env := re.fullmatch(r"\\begin\{((?:equation|displaymath|math)\*?)\}(.*?)\\end\{\1\}", text, re.S):
         text = env[2]
     if unsupported := re.search(r"\\begin\{([^}]+)\}", text):
         raise ValueError("unsupported_environment:" + unsupported[1])
@@ -140,6 +142,12 @@ def _tex_tokens(raw):
             break
         tokens = tokens[1:-1]
     for i, t in enumerate(tokens):
+        if t == "upright":
+            if i+4 < len(tokens) and tokens[i+1:i+4] == ["{", Sym("d"), "}"]:
+                following = tokens[i+4]
+                if isinstance(following, Sym) or following in ("^", "upright", "wrap"):
+                    raise ValueError("unsupported_calculus_differential")
+            tokens[i] = t = "wrap"
         if (isinstance(t, Sym) and len(t.name) == 2 and t.name not in _GREEK.values()
                 and not any(op in ("_", "wrap") for op in tokens[max(0, i-2):i])):
             yield from map(Sym, t.name)
@@ -151,7 +159,7 @@ _UNIT = re.compile(r"(?:\s|~|\\[,;!]|\\(?:mathrm|text|textrm)\s*\{)*"
                    r"(?:\\?%|(?:dBm?|[kMG]?Hz|[mkuµ]?W|[munµ]?V|[munµ]?A|[kcmµ]?m|[muµ]?s|kg|g|K|Pa|J|eV|°C)\b)")
 _REDUCTIO = re.compile(r"contradict|impossible|absurd|reductio", re.I)
 _NAME = r"(?:\\?[^\W\d_][^\W_]*)(?:_(?:\{(?:\\\w+\{)?\w+\}\}?|\w+))?"
-_BIND = re.compile(rf"(?<![\w\\])({_NAME})\s*(?:=|&)\s*([+-]?{_NUMBER})(?!\d|\.\d)")
+_BIND = re.compile(rf"(?<![\w\\])({_NAME})\s*(?:=|&)\s*([+-]?(?:\ufffd|{_NUMBER}(?!\d|\.\d)))")
 
 
 def _context(source, a, b, formula):
@@ -165,12 +173,26 @@ def _context(source, a, b, formula):
     return ""
 
 
+def _poison_binding(doc, scope, key):
+    """Invalidate the normalized symbol without parsing a damaged number."""
+    try:
+        parser = _Parser(_tex_tokens(key))
+        symbol = parser.expression()
+    except (ValueError, RecursionError):
+        return
+    if isinstance(symbol, Sym) and not parser.tokens:
+        doc.bind(scope, symbol.name, None)
+
+
 def _read_bindings(doc, scope, text):
     for m in _BIND.finditer(text):
+        suffix = text[m.end():m.end()+40]
+        if "\ufffd" in m[2] or suffix.lstrip().startswith("\ufffd"):
+            _poison_binding(doc, scope, m[1])
+            continue
         reason = _context(text, *m.span(), m[0])
         if reason == "reductio_context" or re.search(r"[+*/^=<>-]\s*$", text[max(0, m.start()-40):m.start()]):
             continue
-        suffix = text[m.end():m.end()+40]
         if not reason and re.match(r"\w|\s*(?:[+*/^=<>±-]|\\(?:times|cdot|pm))|,\d", suffix):
             continue
         eq = parse_latex_equation(m[1] + "=" + m[2])
@@ -185,8 +207,28 @@ def _inline_value(text):
 
 
 _IGNORE = re.compile(r"(?<!\\)%[^\n]*|\\begin\{(comment|verbatim|lstlisting)\}.*?(?:\\end\{\1\}|\Z)", re.S)
-_MATH = re.compile(r"\\begin\{((?:equation|align|gather)\*?)\}(.*?)\\end\{\1\}|"
+_MATH = re.compile(r"\\begin\{((?:equation|align|gather|multline|eqnarray|flalign|alignat|displaymath|math)\*?)\}"
+                   r"(.*?)\\end\{\1\}|(?<!\\)\\\((.*?)(?<!\\)\\\)|"
                    r"\\\[(.*?)\\\]|(?<!\\)\$\$(.*?)\$\$|(?<!\\)\$(.*?)(?<!\\)\$", re.S)
+_ROW_BREAK = r"\\\\(?:\[[^\]]*\])?"
+
+
+def _tex_rows(match, body):
+    """Split aligned rows without changing their coordinates in the source."""
+    env = (match[1] or "").rstrip("*")
+    if env == "multline":
+        body = re.sub(_ROW_BREAK, " ", body).replace("&", " ")
+    elif env in ("align", "gather", "eqnarray", "flalign", "alignat") and r"\begin" not in body:
+        offset, start = match.start(match.lastindex), 0
+        if env == "alignat" and (cols := re.match(r"\s*\{\s*\d+\s*\}", body)):
+            start = cols.end()
+        for sep in re.finditer(_ROW_BREAK + r"|\Z", body):
+            row = body[start:sep.start()]
+            if row.strip():
+                yield offset + start, offset + sep.start(), row.replace("&", " ")
+            start = sep.end()
+        return
+    yield match.start(), match.end(), body
 
 
 def _scan_tex(path, raw):
@@ -215,21 +257,10 @@ def _scan_tex(path, raw):
             scope, prose = (*scope[:depth], end), []
             continue
         body = m[m.lastindex]
-        prose.append(_inline_value(body) if m[0].startswith("$") and not m[0].startswith("$$") else " ")
-        split = m[1] and m[1].startswith(("align", "gather")) and r"\begin" not in body
-        spans = []
-        if split:
-            start = m.start(m.lastindex)
-            for sep in re.finditer(r"\\\\(?:\[[^\]]*\])?|\Z", body):
-                stop = m.start(m.lastindex) + sep.start()
-                if source[start:stop].strip():
-                    spans.append((start, stop))
-                start = m.start(m.lastindex) + sep.end()
-        for a, b in spans or [m.span()]:
-            row = source[a:b] if spans else body
+        inline = m[0].startswith(r"\(") or (m[0].startswith("$") and not m[0].startswith("$$"))
+        prose.append(_inline_value(body) if inline else " ")
+        for a, b, row in _tex_rows(m, body):
             formula = re.sub(r"(?<!\\)%", " ", row)
-            if split:
-                formula = formula.replace("&", " ")
             skip = "invalid_encoding" if invalid else _context(source, a, b, formula)
             doc.record(scope, parse_latex_equation(formula), *_span(text, a, b, lines), skip)
     _read_bindings(doc, scope, "".join(prose) + source[end:])

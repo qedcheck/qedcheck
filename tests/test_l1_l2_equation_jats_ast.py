@@ -97,11 +97,13 @@ def _audit(name, tmp_path):
     assert rc == 1 and payload["status"] == "DISCREPANCY"
     assert [f["rule"] for f in payload["findings"]] == [RULE] * count
     assert payload["coverage"] == cov
+    return payload["coverage"]
 
 
 @pytest.mark.parametrize("name", BAD)
 def test_real_sources_to_check_and_standalone_bundle(name, tmp_path):
-    _audit(name, tmp_path)
+    coverage = _audit(name, tmp_path)
+    assert coverage["equations_lowered"] == BAD[name][1]
 
 
 def test_pack_effect_on_all_sources():
@@ -195,6 +197,137 @@ def test_section_binding_and_table_ambiguity():
     scan = bio.scan_jats_xml_equations("a.jats", text.encode())
     assert scan.equations_lowered == 3 and len(scan.atoms) == 1
     assert scan.atoms[0].locators[0].coord.startswith("L3@")
+
+
+@pytest.mark.parametrize("root,formula,alerts", [
+    ("TEI", '<formula xml:id="formula_1">a + b = 5<label>(2)</label></formula>', 0),
+    ("article", '<disp-formula id="e2"><label>(2)</label>a + b = 5</disp-formula>', 0),
+    ("TEI", "<formula>a + b = 9<label>(2)</label></formula>", 1),
+    ("article", "<disp-formula>a+b=5<caption><math><mn>0</mn><mo>=</mo><mn>1</mn>"
+                "</math></caption></disp-formula>", 0),
+    ("article", "<disp-formula>a<caption><title>9</title></caption> + <italic>b</italic>"
+                "<attrib>3</attrib> = <object-id>9</object-id>5<alt-text>7</alt-text></disp-formula>", 0),
+])
+def test_formula_metadata_is_not_arithmetic(root, formula, alerts):
+    raw = f"<{root}><p>a = 2, b = 3.</p>{formula}</{root}>".encode()
+    scan = bio.scan_document_equations("article.xml", raw)
+    assert scan.equations_detected == scan.equations_lowered == 1
+    assert len(scan.atoms) == alerts
+    assert scan.obligations[0].verbatim_anchor == formula
+    assert eval_expr_exact(scan.obligations[0].ast.rhs, {}) == (9 if alerts else 5, "")
+
+
+@pytest.mark.parametrize("bindings", [
+    "<p>We fix x = &minus;2 and y = 1.</p>",
+    "<p>x = 2, y = 1. Now x = &minus;2.</p>",
+    "<p>x = 23, y = 1. Now x = 2&times;3.</p>",
+    "<p>x = 2, y = 1.</p><table><tr><td>x</td><td>&minus;2</td></tr></table>",
+    "<p>x = 23, y = 1.</p><table><tr><th>x</th></tr><tr><td>2&times;3</td></tr></table>",
+])
+def test_unresolved_xml_binding_invalidates_even_an_earlier_value(bindings):
+    raw = ('<!DOCTYPE article SYSTEM "article.dtd"><article>' + bindings +
+           '<disp-formula>x + y = -1</disp-formula><disp-formula>y + 2 = 9</disp-formula></article>').encode()
+    scan = bio.scan_jats_xml_equations("article.nxml", raw)
+    assert scan.equations_detected == scan.equations_lowered == 2
+    assert [a.locators[0].raw_token for a in scan.atoms] == ["<disp-formula>y + 2 = 9</disp-formula>"]
+
+
+def test_unresolved_xml_operator_abstains_only_in_its_own_formula():
+    raw = b"""<!DOCTYPE article SYSTEM "article.dtd"><article><p>a = 3, b = 2.</p>
+    <disp-formula>a &minus; b = 1</disp-formula>
+    <inline-formula><tex-math>a &minus; b = 1</tex-math></inline-formula>
+    <disp-formula>a - b = 1</disp-formula></article>"""
+    scan = bio.scan_jats_xml_equations("article.nxml", raw)
+    assert scan.equations_detected == 3 and scan.equations_lowered == 1
+    assert [s.reason for s in scan.abstentions] == ["unresolved_xml_entity"] * 2
+    assert not scan.atoms
+    assert all(extract_token(raw, s.locator) == s.verbatim_anchor for s in scan.abstentions)
+
+
+def test_skipped_inline_value_invalidates_prose_binding():
+    raw = b"""<!DOCTYPE article SYSTEM "article.dtd"><article>
+    <p>x=2. Next x = <inline-formula>&minus;2</inline-formula>.</p>
+    <disp-formula>x+1=-1</disp-formula></article>"""
+    scan = bio.scan_jats_xml_equations("article.nxml", raw)
+    assert scan.equations_detected == 2 and scan.equations_lowered == scan.equations_abstained == 1
+    assert scan.abstentions[0].reason == "unresolved_xml_entity" and not scan.atoms
+
+
+@pytest.mark.parametrize("env", [
+    "displaymath", "math", "multline", "multline*", "eqnarray", "eqnarray*",
+    "flalign", "flalign*", "alignat", "alignat*", "align", "gather*",
+])
+def test_standard_tex_displays_count_equations_and_replay_rows(env):
+    name = env.rstrip("*")
+    cols = "{2}" if name == "alignat" else ""
+    row = {"eqnarray": "1+1&=&3", "flalign": "1+1&=3", "alignat": "1+1&=3"}.get(name, "1+1=3")
+    wrapper = rf"\begin{{{env}}}{cols}" + row + rf"\end{{{env}}}"
+    scan = scan_latex_equations("paper.tex", wrapper.encode())
+    assert scan.equations_detected == scan.equations_lowered == len(scan.atoms) == 1
+    if name in ("displaymath", "math"):
+        assert isinstance(parse_latex_equation(wrapper), EquationAST)
+        return
+    body = r"1+\\[1ex]1&=3" if name == "multline" else row + r"\\[1ex] \\ \int x = 2 \\"
+    raw = wrapper.replace(row, body).encode()
+    scan = scan_latex_equations("paper.tex", raw)
+    assert scan.equations_detected == (1 if name == "multline" else 2)
+    assert scan.equations_lowered == len(scan.atoms) == 1
+    assert scan.equations_abstained == scan.equations_detected - 1
+    for entry in (*scan.obligations, *scan.abstentions):
+        assert entry.verbatim_anchor == extract_token(raw, entry.locator)
+
+
+def test_inline_parentheses_keep_keys_but_not_partial_assignments():
+    raw = rb"Text \(1+1=3\) more. \(x=3(z+1)\). $x+1=9$. \(y\) = \(2\). \(y+1=9\). \\(1=2\\)"
+    scan = scan_latex_equations("paper.tex", raw)
+    assert scan.equations_detected == 6 and scan.equations_lowered == 4
+    assert [a.locators[0].raw_token for a in scan.atoms] == [r"\(1+1=3\)", r"\(y+1=9\)"]
+
+
+@pytest.mark.parametrize("body", ["x1 + x2 = 5", "x 1 + x 2 = 5", "y = beta 1", "(x+1)2 = 6"])
+def test_flattened_indices_abstain(body):
+    parsed = parse_latex_equation(body)
+    assert isinstance(parsed, EquationAbstention) and parsed.reason == "ambiguous_symbol_digit_adjacency"
+    raw = f"<TEI><p>x=3, y=6, beta=2.</p><formula>{body}</formula></TEI>".encode()
+    scan = bio.scan_tei_xml_equations("paper.xml", raw)
+    assert scan.equations_detected == scan.equations_abstained == 1 and not scan.atoms
+
+
+@pytest.mark.parametrize("body", [
+    r"\frac{dy}{dt}", r"\frac{\mathrm{d}y}{\mathrm{d}t}", r"\frac{d^2 y}{dt^2}",
+    r"\frac{d}{(dt)^2}", r"1+\sqrt{\frac{dy}{dt}}", r"\textrm{d}y", r"\operatorname{d}^2 y",
+    "dy/dt", "a/bc",
+])
+def test_calculus_and_ambiguous_slashes_never_alert(body):
+    raw = ("Here d = 2, y = 6 and t = 1. Also a=1, b=2, c=3.\n$" + body + " = 4$.").encode()
+    scan = scan_latex_equations("p.tex", raw)
+    assert scan.equations_detected == scan.equations_abstained == 1 and not scan.atoms
+    reason = "ambiguous_slash_implicit_mul" if "/" in body else "unsupported_calculus_differential"
+    assert scan.abstentions[0].reason == reason
+
+
+def test_algebra_with_d_coefficients_and_explicit_products_still_lowers():
+    for body in ("d=2", "a+d=5", "x/d=3", "2x=6", "x*2=6", "100 k/n=35", "1/3=0.33",
+                 "(2+3)[2-1]=5", "a/b*c=4", "(a/b)c=4", r"\frac{a}{b}c=4", r"\frac{d}{2x}=4"):
+        assert isinstance(parse_latex_equation(body), EquationAST), body
+    assert parse_latex_equation("1 2=3").reason == "adjacent_numbers"
+
+
+def test_mathml_differentials_and_fenced_tuples_do_not_use_simpler_alternatives():
+    derivative = ("<mfrac><mrow><mi>d</mi><mi>y</mi></mrow>"
+                  "<mrow><mi>d</mi><mi>t</mi></mrow></mfrac>")
+    fenced = "<mfenced><mn>2</mn><mi>y</mi></mfenced>"
+    for expr, reason in [(derivative, "unsupported_calculus_differential"),
+                         (fenced, "unsupported_mfenced_tuple"),
+                         (fenced.replace("<mfenced>", '<mfenced separators=";">'), "unsupported_mfenced_tuple")]:
+        math = f'<math alttext="1+1=3">{expr}<mo>=</mo><mn>4</mn></math>'
+        raw = f"<article><p>d=2, y=6, t=1.</p><disp-formula>{math}</disp-formula></article>".encode()
+        scan = bio.scan_jats_xml_equations("paper.xml", raw)
+        assert scan.equations_detected == scan.equations_abstained == 1 and not scan.atoms
+        assert scan.abstentions[0].reason == reason
+    product = fenced.replace("<mfenced>", '<mfenced separators="">')
+    eq = parse_mathml_equation(f"<math>{product}<mo>=</mo><mn>12</mn></math>")
+    assert eval_expr_exact(eq.lhs, {"y": F(6)}) == (12, "")
 
 
 def test_unit_assignments_cannot_leave_a_stale_binding():

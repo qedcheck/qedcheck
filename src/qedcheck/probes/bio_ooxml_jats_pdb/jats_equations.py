@@ -13,7 +13,7 @@ from ...equation_ast import (
     EquationAST, EquationAbstention, EquationObligation, EquationScanResult, RatConst, Sym, _half_ulp,
     eval_expr_interval, check_symbolic_equivalence, parse_latex_equation, parse_mathml_equation, scan_latex_equations,
 )
-from ..arxiv_tex_math import _NUMBER, _NAME, _context, _inline_value, _read_bindings
+from ..arxiv_tex_math import _NUMBER, _NAME, _context, _inline_value, _poison_binding, _read_bindings
 
 
 class _Document:
@@ -134,7 +134,7 @@ class _Markup(HTMLParser):
         self.text, self.lines = text, _offsets(text)
         self.tree = ET.TreeBuilder()
         self.root = self.tree.start("document", {})
-        self.stack, self.spans = [], {}
+        self.stack, self.spans, self.skipped = [], {}, set()
         if html:
             self.html_lines = [0, *(m.end() for m in re.finditer("\n", text))]
             self.feed(text)
@@ -156,9 +156,15 @@ class _Markup(HTMLParser):
                 empty = not len(self.stack[-1]) and text[pos-2:pos] == "/>"
                 self._close(pos if empty else text.index(">", pos) + 1)
 
+            def skipped_entity(name, is_parameter_entity):
+                if not is_parameter_entity:
+                    self.skipped.update(self.stack)
+                    self.tree.data("\ufffd")
+
             parser.StartElementHandler = lambda tag, attrs: self._open(tag.rsplit("}", 1)[-1], attrs, position())
             parser.EndElementHandler = end
             parser.CharacterDataHandler = self.tree.data
+            parser.SkippedEntityHandler = skipped_entity
             parser.Parse(raw, True)
         while self.stack:
             self._close(len(text))
@@ -203,23 +209,47 @@ def _content(node):
     return "".join(node.itertext()).strip()
 
 
-def _formula(node):
-    math = next(node.iter("math"), None)
-    tex = next(node.iter("tex-math"), None)
+_METADATA = {"label", "caption", "title", "attrib", "object-id", "alt-text"}
+
+
+def _formula_parts(node):
+    """Retain mixed content in order, including the tail after each omitted subtree."""
+    parts, pending = [], [node]
+    math = tex = None
+    while pending:
+        child = pending.pop()
+        if isinstance(child, str):
+            parts.append(child)
+            continue
+        if child is not node and child.tail:
+            pending.append(child.tail)
+        if child.tag in _METADATA:
+            continue
+        if child.tag == "math" and math is None:
+            math = child
+        if child.tag == "tex-math" and tex is None:
+            tex = child
+        parts.append(child.text or "")
+        pending.extend(reversed(child))
+    return "".join(parts).strip(), math, tex
+
+
+def _formula(node, parts=None):
+    text, math, tex = parts or _formula_parts(node)
     if math is not None:
         parsed = parse_mathml_equation(math)
         if isinstance(parsed, EquationAST):
             return parsed
         # A representation gap may have a usable alternative. Never erase
         # an operator or a chained relation by taking a simpler annotation.
-        if parsed.reason.startswith(("unsupported_", "chained_relation")) or re.search(
+        if parsed.reason.startswith(("unsupported_", "ambiguous_", "adjacent_numbers", "chained_relation")) or re.search(
                 r"[∫∂∇∞]|\\(?:int|partial|nabla|lim)\b|\b(?:sin|cos|log|ln|exp)\b", _content(math)):
             return parsed
         if alt := math.get("alttext"):
             return parse_latex_equation(alt)
         if tex is None or node.find(".//alternatives") is None:
             return parsed
-    return parse_latex_equation(_content(tex if tex is not None else node))
+    return parse_latex_equation(_content(tex) if tex is not None else text)
 
 
 def _table(doc, scope, table):
@@ -230,7 +260,11 @@ def _table(doc, scope, table):
         if i and len(row) == len(rows[0]):
             pairs.extend(zip(rows[0], row))
         for key, value in pairs:
-            if re.fullmatch(_NAME, key) and re.fullmatch(rf"[+-]?{_NUMBER}(?:\s*[a-zA-Z%]+)?", value):
+            if not re.fullmatch(_NAME, key):
+                continue
+            if "\ufffd" in value:
+                _poison_binding(doc, scope, key)
+            elif re.fullmatch(rf"[+-]?{_NUMBER}(?:\s*[a-zA-Z%]+)?", value):
                 _read_bindings(doc, scope, key + "=" + value)
 
 
@@ -259,8 +293,12 @@ def _scan(path, raw, fmt):
         node, scope = stack.pop()
         if node.tag in slots:
             start, end = data.spans[node]
-            parsed = _formula(node)
-            skip = _context(data.text, start, end, node.get("alttext") or _content(node))
+            if node in data.skipped:
+                doc.record(scope, None, *_span(data.text, start, end, data.lines), "unresolved_xml_entity")
+                continue
+            parts = _formula_parts(node)
+            parsed = _formula(node, parts)
+            skip = _context(data.text, start, end, node.get("alttext") or parts[0])
             doc.record(scope, parsed, *_span(data.text, start, end, data.lines), skip)
             continue
         if node.tag in ("script", "style", "annotation", "annotation-xml"):
@@ -273,7 +311,8 @@ def _scan(path, raw, fmt):
             pieces = [node.text or ""]
             for child in node:
                 if child.tag in slots:
-                    pieces.append(_inline_value(child.get("alttext") or _content(child)))
+                    pieces.append("\ufffd" if child in data.skipped else
+                                  _inline_value(child.get("alttext") or _formula_parts(child)[0]))
                 elif child.tag in ("b", "i", "italic", "bold", "span", "hi"):
                     pieces.append(_content(child))
                 else:
