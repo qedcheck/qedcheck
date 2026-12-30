@@ -186,7 +186,7 @@ def test_null_precedes_positive_significance():
 def test_magnitude_bounds_keep_threshold_separate():
     for cue in ("negligible", "orders of magnitude below 10.0", "far smaller than 5.0", "much less than 2",
                 "much smaller than 1", "orders of magnitude smaller than 6", "well below 4", "strictly below 8"):
-        result = support.classify_statistical_assertion("0.04 ± 0.02 " + cue)
+        result = support.classify_statistical_assertion("0.04 ± 0.02 (SE) " + cue)
         assert result.polarity == "MAGNITUDE_BOUND_CLAIM" and result.crosses_alpha
         assert result.verdict == "CONSISTENT" and result.alert_kind is None
     for result in (support.classify_statistical_assertion("0.04 ± 0.02 well below 0.07"),
@@ -202,20 +202,45 @@ def test_alpha_drift_requires_affirmation():
                 "significant increase", "significant decrease", "p < 0.05", "p <= 0.05"):
         result = support.classify_statistical_assertion(cue, p_interval=CROSSING)
         assert result.polarity == "AFFIRMED_SIGNIFICANT" and result.verdict == result.alert_kind == DRIFT
-    for sign in ("±", r"\pm", "+/-"):
-        result = support.classify_statistical_assertion(f"0.40 {sign} 0.20 statistically significant")
+    for sign, label in (("±", "SEM"), (r"\pm", "SE"), ("+/-", "standard error"), ("±", "S.E.M.")):
+        result = support.classify_statistical_assertion(f"0.40 {sign} 0.20 ({label}) statistically significant")
         assert result.p_interval == pytest.approx((math.erfc(0.405/0.195/math.sqrt(2)), math.erfc(0.395/0.205/math.sqrt(2))))
         assert result.crosses_alpha and result.alert_kind == DRIFT
+    for kind in ("se", " SEM ", "standard_error", "Standard Error"):
+        result = support.classify_statistical_assertion("0.40 ± 0.20 statistically significant", err_kind=kind)
+        assert result.p_interval is not None and result.crosses_alpha and result.alert_kind == DRIFT
     stable = support.classify_statistical_assertion("significant effect", p_interval=CROSSING, alpha=0.01)
     assert not stable.crosses_alpha and stable.alert_kind is None and stable.verdict == "CONSISTENT"
     assert support.classify_statistical_assertion("Hypothetically, a significant increase", p_interval=CROSSING).alert_kind is None
 
 
+@pytest.mark.parametrize("estimate", [
+    "1.0 ± 0.5 (SD), n = 100,", "0.40 ± 0.20 (95% CI half-width),", "0.40 ± 0.20 (IQR),",
+    "0.40 ± 0.20", "0.40 ± 0.20 (SEM or S.D.)", "0.40 ± 0.20 (SE or confidence interval)",
+])
+def test_no_inferred_significance_without_clear_standard_error(estimate):
+    result = support.classify_statistical_assertion(estimate + " statistically significant")
+    assert result.p_interval is None and not result.crosses_alpha
+    assert result.alert_kind is None and result.verdict == "CONSISTENT"
+
+
+def test_dispersion_preserves_supplied_interval_and_magnitude():
+    claim = "0.40 ± 0.20 (SD) statistically significant"
+    result = support.classify_statistical_assertion(claim, p_interval=CROSSING)
+    assert result.p_interval == CROSSING and result.alert_kind == DRIFT
+    for label in ("standard deviation", "C.I.", "IQR", "interquartile", "MAD", "range"):
+        result = support.classify_statistical_assertion(f"0.40 ± 0.20 (SE or {label}) statistically significant")
+        assert result.p_interval is None and result.alert_kind is None
+    for bound, verdict in (("0.61", NEUTRAL), ("0.62", "CONSISTENT")):
+        result = support.classify_statistical_assertion("0.40 ± 0.20 (SD) well below " + bound)
+        assert result.p_interval is None and result.verdict == verdict and result.alert_kind is None
+
+
 def test_extreme_exponents_do_not_derive_intervals():
     for pair in ("1e999999 ± 1", "1 ± 1e-999999", "1e65 ± 1", "1 ± 1e-65"):
-        result = support.classify_statistical_assertion(pair + " statistically significant")
+        result = support.classify_statistical_assertion(pair + " (SE) statistically significant")
         assert result.p_interval is None and not result.crosses_alpha and result.alert_kind is None
-    assert support.classify_statistical_assertion("1e64 ± 1e-64").p_interval is not None
+    assert support.classify_statistical_assertion("1e64 ± 1e-64 (SE)").p_interval is not None
 
 
 def test_disclosed_caveats_are_not_alerts():
@@ -365,16 +390,31 @@ def test_exact_projection_and_json():
     assert "deliverable_truth_gate" not in base and enriched == {**base, "deliverable_truth_gate": summary}
 
 
+def test_chemistry_report_with_acronyms():
+    rows = [dict(ROWS[0], confidence=95), *ROWS[1:]]
+    report = (CLEAN + "\nFunded by NIH per WHO guidance on a CPU (HIV, NHS, ICU, SNP, NCBI, PCB, 95% CI, SI, OK)"
+              "\nNational Institutes (NIH) and World Health (WHO) at 95% (CI).")
+    result = polarity.verify_report_projection(report, rows, selection_predicate=FILTER, authorized_aliases=ALIASES)
+    assert result.passed and result.violations == ()
+    assert result.checked_aliases == tuple(ALIASES.items())
+    assert polarity.verify_report_projection("CO and HF", [{"formula": "CO"}, {"formula": "HF"}]).passed
+
+
 def test_standalone_abbreviations_and_explicit_formulas():
     text = "95% CI, SI, PI, OK, US, NO, IN, IS, OF, ON, UP"
     rows = [dict(ROWS[0], confidence=95)]
     gate = support.run_deliverable_truth_gate
     assert gate(text, rows)["passed"]
     assert gate(text + " NaCl", [{"confidence": 95}])["passed"]
-    for token in ("CH4O", "EtOH (CH4O)", "NaCl", "H2O", "Ca(OH)2", "C2H4O2", "EtOH (CI)",
+    for token in ("CH4O", "EtOH (CH4O)", "NaCl", "H2O", "Ca(OH)2", "C2H4O2", "EtOH (CI)", "Fe2O3",
+                  "KBr", "MgO", "HCl", "NaOH", "GrainSpirit (C2H6O)", "EtOH (CO)", "EtOH (ch4o)", "EtOH(CO)",
+                  "ethanol (C2H4O2)", "| Name | Formula |\n| --- | --- |\n| EtOH | CO |",
                   "| Name | Formula |\n| --- | --- |\n| ethanol | CI |"):
         result = gate(token, rows, authorized_aliases=ALIASES)
         assert "E_REPORT_ALIAS_MISMATCH" in result["violation_codes"], token
+        assert not result["ungrounded_numbers"], token
+    assert gate("Ca(OH)2 and Na(Cl)", [{"formula": "CaH2O2"}, {"formula": "NaCl"}])["passed"]
+    assert "E_REPORT_ALIAS_MISMATCH" in gate("Na(Cl)", rows)["violation_codes"]
 
 
 @pytest.mark.parametrize("change,code", [
@@ -398,6 +438,21 @@ def test_negative_mutations(change, code):
     assert summary["violation_codes"] == [v["code"] for v in summary["violations"]]
     if code == "UNGROUNDED_NUMBER":
         assert summary["ungrounded_numbers"]
+
+
+def test_markdown_structure_and_grouped_numbers():
+    verify = polarity.verify_report_projection
+    rows = [{"id": "F-1", "amount": 1234}]
+    report = "## 2. Summary\n1. Item F-1: 1,234"
+    assert verify(report, rows).passed
+    changed = verify(report.replace("1,234", "1,235"), rows)
+    assert not changed.passed and changed.ungrounded_numbers == ("1235",)
+    assert [v.code for v in changed.violations] == ["E_REPORT_UNGROUNDED_NUMBER"]
+    assert not verify("F-1: 2. Summary", rows).passed
+    assert verify("## 2 findings", rows).violations[0].code == "E_REPORT_SELECTION_MISMATCH"
+    grouped = "### 8.3. Data\n  7. Mass 1,234,567.25 + 1,234 = 1,235,801.25"
+    assert verify(grouped, [{"amount": "1234567.25", "offset": 1234}]).passed
+    assert verify("1,234 + 1,234 = 2,469", rows).ungrounded_numbers == ("2469",)
 
 
 def test_exact_ids_and_group_totals():

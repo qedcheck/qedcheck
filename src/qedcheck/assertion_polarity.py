@@ -127,7 +127,7 @@ _AFFIRM = (r"statistically significant|significantly (?:higher|lower|greater|lar
 _Scalar = Fraction | float | str
 
 def classify_statistical_assertion(sentence: str, *, p_interval: tuple[float, float] | None = None, alpha: float = 0.05,
-                                   value_interval: tuple[_Scalar, _Scalar] | None = None,
+                                   value_interval: tuple[_Scalar, _Scalar] | None = None, err_kind: str | None = None,
                                    reference_threshold: _Scalar | None = None) -> StatisticalAssertionResult:
     text = " ".join(sentence.lower().split())
     if m := re.search(rf"([+-]?{_NUM})\s*(?:±|\\pm|\+/-)\s*({_NUM})", text):
@@ -136,7 +136,10 @@ def classify_statistical_assertion(sentence: str, *, p_interval: tuple[float, fl
             mean, err = (abs(Fraction(x)) for x in m.groups())
             dm, de = (Fraction(10) ** exp / 2 for exp in exps)
             value_interval = value_interval or (max(0, mean-dm), mean + dm + err + de)
-            if p_interval is None:
+            is_se = (err_kind or "").strip().casefold() in {"se", "sem", "standard_error", "standard error"} or (
+                re.search(r"\b(?:s\.?e\.?m?\.?|standard error)\b", text) and
+                not re.search(r"\b(?:s\.?d\.?|standard deviation|c\.?i\.?|confidence interval|iqr|interquartile|mad|range)\b", text))
+            if p_interval is None and is_se:
                 p_interval = (math.erfc(float((mean+dm)/(err-de))/math.sqrt(2)) if err > de else 0.0,
                               math.erfc(float(max(0, mean-dm)/(err+de))/math.sqrt(2)))
     crosses = p_interval is not None and p_interval[0] < alpha <= p_interval[1]
@@ -224,18 +227,14 @@ def _grounded(records: Sequence[_Record]) -> set[Fraction]:
     return numbers.union(map(Fraction, counts.values()), sums.values())
 
 def _entities(records: Sequence[_Record], aliases: Mapping[str, str | _Record]):
-    entities = defaultdict(set)
-    formulas = set()
+    entities, formulas = defaultdict(set), set()
     for row in records:
-        for field in _FORMULAS:
-            if f := normalize_chemical_formula(str(row.get(field, ""))):
-                formulas.add(f)
-                for key in _NAMES:
-                    if row.get(key):
-                        entities[str(row[key]).casefold()].add(f)
+        known = {f for key in _FORMULAS if (f := normalize_chemical_formula(str(row.get(key, ""))))}
+        formulas.update(known)
+        for name in filter(None, map(row.get, _NAMES)):
+            entities[str(name).casefold()].update(known)
     for name, target in aliases.items():
-        canonical = target.get("canonical", "") if isinstance(target, Mapping) else target
-        formula = target.get("formula", "") if isinstance(target, Mapping) else target
+        canonical, formula = (target, target) if isinstance(target, str) else (target.get("canonical", ""), target.get("formula", ""))
         known = entities.get(canonical.casefold(), set())
         f = normalize_chemical_formula(formula)
         if f and (not known or f in known):
@@ -248,20 +247,20 @@ def _entities(records: Sequence[_Record], aliases: Mapping[str, str | _Record]):
 def verify_report_projection(report_markdown: str, canonical_records: Sequence[_Record], *,
                              selection_predicate: Callable[[_Record], bool] | Mapping[str, Any] | None = None,
                              authorized_aliases: Mapping[str, str | _Record] | None = None) -> ReportProjectionResult:
-    selected, ids, all_ids, violations, checked, bad = [], [], [], [], [], []
-    for row in canonical_records:
-        rid = next((str(row[k]) for k in _IDS if row.get(k) not in (None, "")), "")
-        if rid:
-            all_ids.append(rid)
-        if (selection_predicate(row) if callable(selection_predicate) else
-                all(_matches(row.get(k), v) for k, v in (selection_predicate or {}).items())):
-            selected.append(row)
-            if rid:
-                ids.append(rid)
+    def record_ids(rows: Sequence[_Record]) -> tuple[str, ...]:
+        values = (next((r[k] for k in _IDS if r.get(k) not in (None, "")), None) for r in rows)
+        return tuple(str(v) for v in values if v is not None)
+
+    selected = [r for r in canonical_records if (selection_predicate(r) if callable(selection_predicate) else
+                all(_matches(r.get(k), v) for k, v in (selection_predicate or {}).items()))]
+    ids, all_ids = record_ids(selected), record_ids(canonical_records)
+    violations, checked, bad = [], [], []
     text = re.sub(r"\b10\.\d{4,9}/[-.\w()/;:]+", " ", report_markdown).replace("*", "").replace("`", "")
+    text = re.sub(r"(?<!\d)\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)", lambda m: m[0].replace(",", ""), text)
     for m in re.finditer(_COUNT, text, re.I):
         if int(m[1] or m[2]) != len(selected):
             violations.append(ReportProjectionViolation("E_REPORT_SELECTION_MISMATCH", "Wrong selection count", m[0]))
+    text = re.sub(r"(?m)^(?:#{1,6}[ \t]+\d+(?:\.\d+)*\.?|[ \t]*\d+\.)(?=\s)", "", text)
     reported = ()
     if all_ids:
         pattern = r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(all_ids, key=len, reverse=True))) + r")(?![\w-])"
@@ -270,7 +269,6 @@ def verify_report_projection(report_markdown: str, canonical_records: Sequence[_
     if reported and set(reported) != set(ids):
         violations.append(ReportProjectionViolation("E_REPORT_SELECTION_MISMATCH", "Record set differs from selection"))
     entities, formulas = _entities(selected, authorized_aliases or {})
-
     def check_pair(name: str, token: str) -> None:
         checked.append((name, token))
         if normalize_chemical_formula(token) not in entities.get(name.casefold(), ()):
@@ -293,17 +291,19 @@ def verify_report_projection(report_markdown: str, canonical_records: Sequence[_
     def mask_formula(m: re.Match) -> str:
         token, prefix = m[0], text[max(0, m.start()-256):m.start()].rstrip()
         f = normalize_chemical_formula(token)
-        if prefix.endswith("(") and text[m.end():].lstrip().startswith(")") and (f or re.search(r"\d", token)):
+        if not f and token.endswith(")"):
+            alias, token = token[:-1].split("(", 1)
+            prefix, f = alias + "(", normalize_chemical_formula(token)
+        specific = f and token != "IDs" and (re.search(r"[\d()]", token) or (not token.isupper() and sum(n for _, n in f) >= 2))
+        if prefix.endswith("(") and (m[0].endswith(")") or text[m.end():].lstrip().startswith(")")):
             name = max((n for n in entities if re.search(r"(?<!\w)" + re.escape(n) + r"\s*\($", prefix, re.I)), key=len, default="")
-            if word := re.search(r"([\w.-]+)\s*\($", prefix):
+            if (name or specific) and (word := re.search(r"([\w.-]+)\s*\($", prefix)):
                 check_pair(prefix[:-1].rstrip()[-len(name):] if name else word[1], token)
                 return " "
-        if not f or token in _ELEMENTS or token == "IDs" or token.casefold() in entities:
-            return token
-        if formulas and f not in formulas and not re.fullmatch(r"[A-Z]{2}", token):
+        if formulas and specific and f not in formulas and token.casefold() not in entities:
             violations.append(ReportProjectionViolation("E_REPORT_ALIAS_MISMATCH", "Unknown formula", token))
-        return " "
-    text = re.sub(r"\b[A-Z][a-zA-Z0-9]*(?:\([A-Za-z0-9]+\)\d+[a-zA-Z0-9]*)*\b", mask_formula, text)
+        return " " if formulas and (specific or f in formulas) else m[0]
+    text = re.sub(r"\b[A-Za-z][A-Za-z0-9]*(?:\([A-Za-z0-9]+\)[A-Za-z0-9]*)*(?!\w)", mask_formula, text)
     grounded = _grounded(selected)
 
     def number(s: str) -> Fraction | None:
@@ -327,4 +327,4 @@ def verify_report_projection(report_markdown: str, canonical_records: Sequence[_
     bad.extend(x for x in re.findall(rf"(?<!\w){_VALUE}(?!\w)", text) if number(x) not in grounded)
     for x in dict.fromkeys(bad):
         violations.append(ReportProjectionViolation("E_REPORT_UNGROUNDED_NUMBER", "Unverified value or expression", x))
-    return ReportProjectionResult(not violations, tuple(violations), tuple(ids), reported, tuple(dict.fromkeys(bad)), tuple(checked))
+    return ReportProjectionResult(not violations, tuple(violations), ids, reported, tuple(dict.fromkeys(bad)), tuple(checked))
