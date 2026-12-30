@@ -2,6 +2,12 @@
 
 All notable changes to `qedcheck` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Equation AST lowering & extraction coverage denominators** (`equation_ast.py`, `jats_equations.py`): Deterministic pure-stdlib LaTeX, Presentation/Content MathML, NISO JATS-XML, GROBID TEI-XML, and ar5iv HTML5+MathML equation lowering with explicit coverage counters (`equations_detected == equations_lowered + equations_abstained`) and abstention on ambiguous notation or unresolved XML entities.
+- **Discourse-role, experimental-modality, statistical-polarity, table-condition & report parse-back gates** (`assertion_polarity.py`, `table_ir.py`, `verify_report_projection`): Bibliography/prior-art section exclusion, unmeasured/negated experimental modality abstention, explicit `SE`/`SEM` + positive-significance gating for `mean +/- err` dispersion p-intervals, table operating-condition and value-role compatibility checks (`INCOMPATIBLE_CONDITION_OR_VALUE_ROLE`), and closed-world report projection verification (exact `Fraction` sums, IUPAC formula/entity-alias matching, and filter-predicate integrity).
+
 ## [0.1.5] - 2026-12-29
 
 ### Fixed
