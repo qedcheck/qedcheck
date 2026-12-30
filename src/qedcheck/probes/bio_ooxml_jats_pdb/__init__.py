@@ -3,14 +3,17 @@ from functools import reduce
 from hashlib import sha256
 import re
 from xml.etree import ElementTree as ET
+from xml.parsers import expat
 
+from ...assertion_polarity import is_excluded_xml_node
 from ...equation_ast import (
     RELATIONS, Add, Div, EquationAbstention, Mul, Pow, RatConst, Sqrt, Sub, Sum, Sym, _Parser,
+    EquationScanResult, scan_latex_equations,
 )
-from ..arxiv_tex_math import _NUMBER, _OPERATORS, _number, _symbol
+from ..arxiv_tex_math import _NUMBER, _OPERATORS, _context, _inline_value, _number, _read_bindings, _symbol
 from . import policy
-from .jats_equations import (_merge_equations, scan_ar5iv_html_equations, scan_document_equations,
-                             scan_jats_xml_equations, scan_tei_xml_equations)
+from .jats_equations import (_Document, _Markup, _content, _formula, _formula_parts, _merge_equations,
+                             _offsets, _span, _table)
 from .jats import correction_atoms, cross_check_jats_vs_tables, crossref_revision_atoms, parse_jats_xml
 from .ooxml import (ParsedCell, ParsedSheet, ParsedWorkbook, col_to_index, index_to_col,
                     levenshtein, parse_exact_fraction, parse_xlsx_bytes, split_cell_ref)
@@ -176,6 +179,88 @@ def _parse_mathml(elem_or_xml):
         if isinstance(raw, bytes):
             raw = raw.decode(errors="replace")
         return EquationAbstention(sha256(raw.encode()).hexdigest(), "", raw, str(exc), "mathml")
+
+
+def _scan_xml_guarded(path: str, raw: bytes, fmt: str) -> EquationScanResult:
+    doc = _Document(path, raw, fmt)
+    try:
+        data = _Markup(raw.decode(), fmt == "ar5iv")
+    except (ValueError, expat.ExpatError, LookupError, AssertionError):
+        # Count recognizable containers in damaged markup, without evaluating fragments.
+        text = raw.decode(errors="replace")
+        if fmt == "xml":
+            doc.fmt = "tei" if re.search(r"<(?:\w+:)?TEI\b", text, re.I) else "jats"
+        names = {"tei": "formula", "ar5iv": "math", "jats": "disp-formula|inline-formula"}[doc.fmt]
+        offsets = _offsets(text)
+        for tag in re.finditer(rf"<(?:\w+:)?(?:{names})(?=[\s/>])", text, re.I):
+            doc.record((), None, *_span(text, *tag.span(), offsets), "invalid_markup")
+        return doc.result()
+    root = next(iter(data.root), None)
+    if root is None or root.tag.lower() == "wwpdb-validation-information":
+        return doc.result()
+    if fmt == "xml":
+        fmt = doc.fmt = "tei" if root.tag.lower() in ("tei", "teicorpus") else "jats"
+    slots = {"tei": {"formula"}, "jats": {"disp-formula", "inline-formula"}, "ar5iv": {"math"}}[fmt]
+    stack = [(data.root, (), False)]
+    while stack:
+        node, scope, excluded = stack.pop()
+        excluded = excluded or is_excluded_xml_node(node)
+        if node.tag in slots:
+            start, end = data.spans[node]
+            if node in data.skipped:
+                doc.record(scope, None, *_span(data.text, start, end, data.lines), "unresolved_xml_entity")
+                continue
+            parts = _formula_parts(node)
+            skip = ("ABSTAIN_REFERENCE_ROLE" if excluded else
+                    _context(data.text, start, end, node.get("alttext") or parts[0]))
+            parsed = _formula(node, parts) if skip in ("", "unit_context") else None
+            doc.record(scope, parsed, *_span(data.text, start, end, data.lines), skip)
+            continue
+        if node.tag in ("script", "style", "annotation", "annotation-xml"):
+            continue
+        if node.tag in ("sec", "section") or (fmt == "tei" and node.tag == "div"):
+            scope = (*scope, data.spans[node][0])
+        if not excluded and node.tag == "table":
+            _table(doc, scope, node)
+        if not excluded and (node.tag == "p" or (fmt == "tei" and node.tag == "div")):
+            pieces = [node.text or ""]
+            for child in node:
+                if child.tag in slots:
+                    pieces.append("\ufffd" if child in data.skipped else
+                                  _inline_value(child.get("alttext") or _formula_parts(child)[0]))
+                elif child.tag in ("b", "i", "italic", "bold", "span", "hi"):
+                    pieces.append(_content(child))
+                else:
+                    pieces.append(" ")
+                pieces.append(child.tail or "")
+            _read_bindings(doc, scope, "".join(pieces))
+        stack.extend((child, scope, excluded) for child in reversed(node))
+    return doc.result()
+
+
+def scan_jats_xml_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
+    return _scan_xml_guarded(rel_path, raw_bytes, "jats")
+
+
+def scan_tei_xml_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
+    return _scan_xml_guarded(rel_path, raw_bytes, "tei")
+
+
+def scan_ar5iv_html_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
+    return _scan_xml_guarded(rel_path, raw_bytes, "ar5iv")
+
+
+def scan_document_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
+    name = rel_path.lower()
+    if name.endswith(".tex"):
+        return scan_latex_equations(rel_path, raw_bytes)
+    if name.endswith((".nxml", ".jats")):
+        return scan_jats_xml_equations(rel_path, raw_bytes)
+    if name.endswith(".tei.xml"):
+        return scan_tei_xml_equations(rel_path, raw_bytes)
+    if name.endswith((".html", ".htm")):
+        return scan_ar5iv_html_equations(rel_path, raw_bytes)
+    return _scan_xml_guarded(rel_path, raw_bytes, "xml")
 
 
 class BioOoxmlJatsPdbProbePack(policy.BioOoxmlJatsPdbProbePack):

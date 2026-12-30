@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 import csv
 import json
 import re
 from typing import Any
 
+from .assertion_polarity import (
+    ReportProjectionResult, ReportProjectionViolation, check_measurement_modality_grounding,
+    classify_statistical_assertion, extract_disclosed_limitations, verify_report_projection,
+)
 from .probes.arxiv_tex_math.bib_arxiv_hygiene import _ARXIV_ID_RE as _BIB_ARXIV_ID_RE, _BARE_ARXIV_RE
 from .probes.arxiv_tex_math.citation_checks import (
     _TEX_DOI_PATTERNS, _TEX_ENV_SKIP_RE, _clean_inline_doi, _is_confirmed_404,
@@ -23,6 +28,15 @@ from .probes.pdf_forensics.policy import (
 _BIB_ARXIV_FIELDS = ("eprint", "archiveprefix", "journal", "note", "url", "howpublished", "doi")
 _ARXIV_PREV_RE = re.compile(r"\barXiv[,:\s]*$", re.IGNORECASE)
 _VALID_EOL_CONT_RE = re.compile(r"^(?:10\.\d{4,9}(?:/|%2[Ff])|https?://(?:dx\.)?doi\.org/10\.(?:\d{4,9}(?:/|%2[Ff])|\d{0,9}\s*$))", re.IGNORECASE)
+
+
+def run_deliverable_truth_gate(report_markdown, canonical_records, *, selection_predicate=None,
+                               authorized_aliases=None) -> dict[str, Any]:
+    result = verify_report_projection(report_markdown, canonical_records, selection_predicate=selection_predicate,
+                                      authorized_aliases=authorized_aliases)
+    return {"passed": result.passed, "violation_codes": [v.code for v in result.violations],
+            "violations": [asdict(v) for v in result.violations], "selected_ids": list(result.selected_ids),
+            "reported_ids": list(result.reported_ids), "ungrounded_numbers": list(result.ungrounded_numbers)}
 
 
 def _selected_packs(packs: str) -> set[str] | None:
@@ -229,6 +243,8 @@ def build_check_coverage(
     artifacts: Mapping[str, bytes], probe_res: Any, *,
     dois_detected: int, online: bool, online_stats: Mapping[str, Any],
     has_sealed_meta_input: bool, dois_unverified: int = 0,
+    report_markdown: str | None = None, canonical_records: Sequence[Mapping[str, Any]] | None = None,
+    selection_predicate: Any = None, authorized_aliases: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Summarize evaluated surfaces and unverified gaps for transparent CLI reporting."""
     by_pack = {str(p.get("pack_id") or ""): (p.get("metadata") or {}) for p in ((probe_res.metadata or {}).get("packs") or ())}
@@ -260,7 +276,7 @@ def build_check_coverage(
         unverified.append("online_citation_lookup")
     if has_manuscript and code_files == 0 and workbooks == 0 and not (arxiv_meta.get("scanned_claim_files") or ()):
         unverified.append("cross_artifact_code_and_source_data")
-    return {
+    coverage: dict[str, Any] = {
         **{key: sum(int(m.get(key, 0) or 0) for m in by_pack.values())
            for key in ("equations_detected", "equations_lowered", "equations_abstained")},
         "pdf_pages": pdf_pages, "pdf_vector_files": len(pdf_meta.get("scanned_vector_files") or ()),
@@ -273,3 +289,9 @@ def build_check_coverage(
         "online_errors": int(online_stats.get("errors", 0) or 0) if online else 0,
         "code_files": code_files, "workbooks": workbooks, "unverified_surfaces": unverified,
     }
+    if report_markdown is not None and canonical_records is not None:
+        coverage["deliverable_truth_gate"] = run_deliverable_truth_gate(
+            report_markdown, canonical_records, selection_predicate=selection_predicate,
+            authorized_aliases=authorized_aliases,
+        )
+    return coverage

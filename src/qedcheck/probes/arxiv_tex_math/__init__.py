@@ -3,6 +3,9 @@ from pathlib import PurePosixPath
 import re
 
 from ...api import _ARXIV_EXTS
+from ...assertion_polarity import (
+    _TEX_ROLE, check_measurement_modality_grounding, detect_discourse_role_in_source, is_excluded_section_title,
+)
 from ...equation_ast import (
     RELATIONS, RatConst, Sym, _Parser,
     EquationAST, EquationAbstention, EquationObligation, EquationScanResult, check_symbolic_equivalence,
@@ -163,11 +166,24 @@ _BIND = re.compile(rf"(?<![\w\\])({_NAME})\s*(?:=|&)\s*([+-]?(?:\ufffd|{_NUMBER}
 
 
 def _context(source, a, b, formula):
+    if detect_discourse_role_in_source(source, a):
+        return "ABSTAIN_REFERENCE_ROLE"
     left, right = source[max(0, a-300):a], source[b:b+300]
-    before = re.split(r"[.!?]\s+|\n\s*\n|</?p\b[^>]*>", left)[-1]
-    after = re.split(r"[.!?](?:\s|$)|\n\s*\n|</?p\b[^>]*>", right)[0]
+    boundary = (r"\n\s*\n|</?(?:[\w.-]+:)?(?:p|sec|div|section|back|ref-list|listbibl|biblstruct|bibl)\b[^>]*>|"
+                r"\\(?:chapter|(?:sub)*section)\*?\s*\{[^{}]*\}|\\(?:begin|end)\{(?:thebibliography|references)\}")
+    sentence = re.compile(r"[.!?](?=\s|<|$)|" + boundary, re.I)
+    before, after = sentence.split(left)[-1], sentence.split(right, 1)[0]
+    if not before.strip():
+        lead = left.rstrip()
+        while tag := re.search(r"</?(?:[\w.-]+:)?p\b[^>]*>$", lead, re.I):
+            lead = lead[:tag.start()].rstrip()
+        if lead.endswith(":"):
+            before = sentence.split(lead)[-1]
     if _REDUCTIO.search(before + " " + after):
         return "reductio_context"
+    modality = check_measurement_modality_grounding(before + " " + after)
+    if modality.should_abstain:
+        return modality.disposition
     if _UNIT.match(after) or any(_UNIT.match(formula, m.end()) for m in re.finditer(r"\d+", formula)):
         return "unit_context"
     return ""
@@ -186,12 +202,14 @@ def _poison_binding(doc, scope, key):
 
 def _read_bindings(doc, scope, text):
     for m in _BIND.finditer(text):
+        reason = _context(text, *m.span(), m[0])
+        if reason in ("reductio_context", "ABSTAIN_REFERENCE_ROLE", "ABSTAIN_UNMEASURED", "HYPOTHETICAL"):
+            continue
         suffix = text[m.end():m.end()+40]
         if "\ufffd" in m[2] or suffix.lstrip().startswith("\ufffd"):
             _poison_binding(doc, scope, m[1])
             continue
-        reason = _context(text, *m.span(), m[0])
-        if reason == "reductio_context" or re.search(r"[+*/^=<>-]\s*$", text[max(0, m.start()-40):m.start()]):
+        if re.search(r"[+*/^=<>-]\s*$", text[max(0, m.start()-40):m.start()]):
             continue
         if not reason and re.match(r"\w|\s*(?:[+*/^=<>±-]|\\(?:times|cdot|pm))|,\d", suffix):
             continue
@@ -247,23 +265,41 @@ def _scan_tex(path, raw):
         return blank
 
     source = _IGNORE.sub(mask, text)
-    scope, end, prose = (), 0, []
-    for m in re.finditer(r"\\(?:sub)*section\*?\{[^{}]*\}|" + _MATH.pattern, source, re.S):
-        prose.append(source[end:m.start()])
+    scope, end, prose, sections, bibliography = (), 0, [], {}, []
+    excluded = False
+    for m in re.finditer(_MATH.pattern + "|" + _TEX_ROLE, source, re.S):
+        if not excluded:
+            prose.append(source[end:m.start()])
         end = m.end()
-        if m.lastindex is None:
-            _read_bindings(doc, scope, "".join(prose))
-            depth = m[0].split("{")[0].count("sub")
-            scope, prose = (*scope[:depth], end), []
+        if m.lastindex > _MATH.groups:
+            if prose:
+                _read_bindings(doc, scope, "".join(prose))
+                prose.clear()
+            command, title, action, env = m.groups()[_MATH.groups:]
+            if action == "begin":
+                bibliography.append(env)
+            elif action == "end":
+                if env in bibliography:
+                    bibliography.remove(env)
+            elif not bibliography:
+                depth = 0 if command == "chapter" else 1 + command.count("sub")
+                sections = {k: v for k, v in sections.items() if k < depth}
+                sections[depth] = (end, is_excluded_section_title(title))
+                scope = tuple(pos for pos, _ in sections.values())
+            excluded = bool(bibliography) or any(flag for _, flag in sections.values())
             continue
         body = m[m.lastindex]
         inline = m[0].startswith(r"\(") or (m[0].startswith("$") and not m[0].startswith("$$"))
-        prose.append(_inline_value(body) if inline else " ")
+        if not excluded:
+            prose.append(_inline_value(body) if inline else " ")
         for a, b, row in _tex_rows(m, body):
             formula = re.sub(r"(?<!\\)%", " ", row)
-            skip = "invalid_encoding" if invalid else _context(source, a, b, formula)
-            doc.record(scope, parse_latex_equation(formula), *_span(text, a, b, lines), skip)
-    _read_bindings(doc, scope, "".join(prose) + source[end:])
+            skip = ("invalid_encoding" if invalid else "ABSTAIN_REFERENCE_ROLE" if excluded else
+                    _context(source, a, b, formula))
+            parsed = parse_latex_equation(formula) if skip in ("", "unit_context") else None
+            doc.record(scope, parsed, *_span(text, a, b, lines), skip)
+    if not excluded:
+        _read_bindings(doc, scope, "".join(prose) + source[end:])
     return doc.result()
 
 
@@ -278,7 +314,7 @@ class ArxivTexMathProbePack(policy.ArxivTexMathProbePack):
         return False
 
     def probe(self, corpus):
-        from ..bio_ooxml_jats_pdb.jats_equations import _merge_equations, scan_ar5iv_html_equations
+        from ..bio_ooxml_jats_pdb import _merge_equations, scan_ar5iv_html_equations
         base = super().probe(corpus)
         scans = []
         for path, raw in sorted(corpus.artifacts.items()):

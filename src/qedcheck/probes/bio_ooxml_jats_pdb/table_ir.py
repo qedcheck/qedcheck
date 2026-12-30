@@ -34,6 +34,7 @@ class ColumnView(JsonRecord):
     numeric_count: int = 0
     col_fingerprint: str = ""
     header_locators: tuple[SourceLocator, ...] = ()
+    value_role: str = ""
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,64 @@ class ComparabilityWitness(JsonRecord):
     src_header_locators: tuple[SourceLocator, ...] = ()
     dst_header_locators: tuple[SourceLocator, ...] = ()
     reason: str = ""
+    reason_code: str = ""
+    src_value_roles: tuple[str, ...] = ()
+    dst_value_roles: tuple[str, ...] = ()
+    src_conditions: tuple[str, ...] = ()
+    dst_conditions: tuple[str, ...] = ()
+
+
+def extract_value_role(text: str) -> str:
+    text = re.sub(r"[-_\s]+", " ", text.casefold())
+    text = re.sub(r"\b(?:time|duration|\d+)\s*[\[(]?\s*min\b", "", text)
+    for role, pattern in (("ABS_MAX", r"abs(?:olute)?\.? max(?:imum)?"), ("MAX_LIMIT", r"max(?:imum)?|upper limit"),
+                          ("MIN_LIMIT", r"min(?:imum)?|lower limit"), ("TYPICAL", r"typ(?:ical)?"),
+                          ("SIMULATED", r"simulat(?:ed|ion)|in silico"), ("OBSERVED", r"observed|measured|experimental")):
+        if re.search(rf"\b(?:{pattern})\b", text):
+            return role
+    return ""
+
+
+def extract_operating_conditions(text: str, extra_tokens: tuple[str, ...] = ()) -> frozenset[str]:
+    text = re.sub(r"\s+", " ", text.lower().replace("−", "-").replace("µ", "u"))
+    num = r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))"
+    temps = r"(?<![\w.])" + num + r"\s*(?:(?:°|deg)\s*)?([ck])\b"
+    result = {"temp:" + n + u for n, u in re.findall(temps, text)}
+    result.update("ph:" + n for n in re.findall(r"\bph\s*[:=]?\s*" + num, text))
+    for domain in re.findall(r"\b(?:in[- ]vitro|in[- ]vivo|ex[- ]vivo|in[- ]silico|simulat(?:ed|ion)|experimental|bench)\b", text):
+        domain = "simulated" if domain == "simulation" else "experimental" if domain == "bench" else domain
+        result.add("domain:" + re.sub("[- ]", "_", domain))
+    for mode in re.findall(r"\b(?:tx|rx|transmit|receive|forward|reverse|(?:open|closed)[- ]loop|cw|pulsed)\b", text):
+        result.add("mode:" + {"transmit": "tx", "receive": "rx"}.get(mode, re.sub("[- ]", "_", mode)))
+    for n, unit in re.findall(r"(?<![\w.])" + num + r"\s*([munp]?[va])\b", text):
+        result.add("bias:" + n + unit)
+    for n, unit in re.findall(r"@\s*" + num + r"\s*([a-z%]+)", text):
+        if unit not in ("c", "k", "degc", "deg") and not re.fullmatch("[munp]?[va]", unit):
+            result.add("at:" + n + unit)
+    for token in extra_tokens:
+        if clean := "_".join(token.lower().split()):
+            result.update(extract_operating_conditions(token) or {"cond:" + clean})
+    return frozenset(result)
+
+
+def _qualifiers(block: TableBlock, col: str) -> tuple[str, frozenset[str]]:
+    cv = block.columns.get(col)
+    if cv is None:
+        return extract_value_role(block.banner), extract_operating_conditions(block.banner)
+    text = " ".join(filter(None, (cv.header_text, cv.banner_text, block.banner)))
+    role = cv.value_role.strip().upper() or extract_value_role(text)
+    return role, extract_operating_conditions(text, cv.condition_tokens)
+
+
+def _incompatible(a: frozenset[str], b: frozenset[str], src: ColumnView | None, dst: ColumnView | None) -> bool:
+    for cv, other in ((src, b), (dst, a)):
+        if cv and cv.condition_tokens and not extract_operating_conditions("", cv.condition_tokens) <= other:
+            return True
+    for prefix in ("temp:", "domain:", "mode:", "ph:", "bias:", "at:", "cond:"):
+        left, right = ({q for q in side if q.startswith(prefix)} for side in (a, b))
+        if left != right and (prefix in ("temp:", "domain:", "mode:", "cond:") or left and right and left.isdisjoint(right)):
+            return True
+    return False
 
 
 _CONC_RE = re.compile(
@@ -150,6 +209,24 @@ def evaluate_comparability(src_block: TableBlock, dst_block: TableBlock, matched
         return ComparabilityWitness("REFUSED", src_block.block_id, dst_block.block_id, False, False, src_banner,
                                     dst_banner, src_block.header_locators, dst_block.header_locators,
                                     reason_override or "Axis alignment refused (missing or disjoint sampling grid).")
+    src_roles, dst_roles, src_conds, dst_conds, refused = set(), set(), set(), set(), []
+    for ca, cb in matched_cols:
+        ra, sa = _qualifiers(src_block, ca)
+        rb, sb = _qualifiers(dst_block, cb)
+        src_roles.add(ra)
+        dst_roles.add(rb)
+        src_conds.update(sa)
+        dst_conds.update(sb)
+        role_conflict = ra != rb and {ra, rb} != {"", "OBSERVED"}
+        if role_conflict or _incompatible(sa, sb, src_block.columns.get(ca), dst_block.columns.get(cb)):
+            refused.append(f"{ca}->{cb}")
+    evidence = dict(src_value_roles=tuple(sorted(src_roles - {""})), dst_value_roles=tuple(sorted(dst_roles - {""})),
+                    src_conditions=tuple(sorted(src_conds)), dst_conditions=tuple(sorted(dst_conds)))
+    if refused:
+        code = "INCOMPATIBLE_CONDITION_OR_VALUE_ROLE"
+        return ComparabilityWitness("REFUSED", src_block.block_id, dst_block.block_id, True, False, src_banner,
+                                    dst_banner, src_block.header_locators, dst_block.header_locators,
+                                    code + ":" + ",".join(refused), code, **evidence)
     st, dt = extract_semantic_tokens(src_hdrs), extract_semantic_tokens(dst_hdrs)
     conflicts: list[str] = []
     for dim in ("units", "concs", "mutants", "conditions", "channels", "sample_n"):
@@ -173,10 +250,10 @@ def evaluate_comparability(src_block: TableBlock, dst_block: TableBlock, matched
             conflicts.append(f"banner_mismatch:{s_clean}!={d_clean}")
     if conflicts:
         return ComparabilityWitness("CONTESTED", src_block.block_id, dst_block.block_id, True, False, src_banner,
-                                    dst_banner, src_block.header_locators, dst_block.header_locators, ";".join(conflicts))
+                                    dst_banner, src_block.header_locators, dst_block.header_locators, ";".join(conflicts), **evidence)
     return ComparabilityWitness("ESTABLISHED", src_block.block_id, dst_block.block_id, True, True, src_banner,
                                 dst_banner, src_block.header_locators, dst_block.header_locators,
-                                reason_override or "Axis and semantic header scopes are compatible.")
+                                reason_override or "Axis and semantic header scopes are compatible.", **evidence)
 
 
 @dataclass(frozen=True)
