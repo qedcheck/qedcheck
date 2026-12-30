@@ -236,6 +236,19 @@ def test_dispersion_preserves_supplied_interval_and_magnitude():
         assert result.p_interval is None and result.verdict == verdict and result.alert_kind is None
 
 
+def test_dispersion_labels_are_local_to_the_estimate():
+    classify = support.classify_statistical_assertion
+    region = classify("0.40 ± 0.20 statistically significant in the SE region")
+    assert region.p_interval is None and region.alert_kind is None
+    nearby = classify("0.40 ± 0.20 in the SE region was statistically significant")
+    assert nearby.p_interval is None and nearby.alert_kind is None
+    spread = classify("0.40 ± 0.20 (SE) statistically significant across a wide range")
+    assert spread.p_interval is not None and spread.alert_kind == DRIFT
+    for suffix in (" SE", ", SE", " ( SE )", " s.e.", " s.e.m.", " SEM", " standard error"):
+        result = classify("0.40 ± 0.20" + suffix + " statistically significant")
+        assert result.p_interval is not None and result.alert_kind == DRIFT, suffix
+
+
 def test_extreme_exponents_do_not_derive_intervals():
     for pair in ("1e999999 ± 1", "1 ± 1e-999999", "1e65 ± 1", "1 ± 1e-65"):
         result = support.classify_statistical_assertion(pair + " (SE) statistically significant")
@@ -400,6 +413,20 @@ def test_chemistry_report_with_acronyms():
     assert polarity.verify_report_projection("CO and HF", [{"formula": "CO"}, {"formula": "HF"}]).passed
 
 
+def test_parenthetical_prose_is_not_a_chemical_pair():
+    verify = polarity.verify_report_projection
+    rows = [{"id": "R1", "name": "ethanol", "formula": "C2H6O"}]
+    for token in ("anhydrous", "Sigma"):
+        result = verify(f"R1 ethanol ({token}) was used.", rows)
+        assert result.passed and result.checked_aliases == ()
+    result = verify("R1 ethanol (absolute) and ethanol (C2H6O)", rows)
+    assert result.passed and result.checked_aliases == (("ethanol", "C2H6O"),)
+    samples = [{"id": "R1", "name": "Sample A", "value": 3}]
+    for token in ("control", "CO", "X2O"):
+        result = verify(f"R1 Sample A ({token}): 3", samples)
+        assert result.passed and result.checked_aliases == ()
+
+
 def test_standalone_abbreviations_and_explicit_formulas():
     text = "95% CI, SI, PI, OK, US, NO, IN, IS, OF, ON, UP"
     rows = [dict(ROWS[0], confidence=95)]
@@ -407,7 +434,7 @@ def test_standalone_abbreviations_and_explicit_formulas():
     assert gate(text, rows)["passed"]
     assert gate(text + " NaCl", [{"confidence": 95}])["passed"]
     for token in ("CH4O", "EtOH (CH4O)", "NaCl", "H2O", "Ca(OH)2", "C2H4O2", "EtOH (CI)", "Fe2O3",
-                  "KBr", "MgO", "HCl", "NaOH", "GrainSpirit (C2H6O)", "EtOH (CO)", "EtOH (ch4o)", "EtOH(CO)",
+                  "KBr", "MgO", "HCl", "NaOH", "GrainSpirit (C2H6O)", "EtOH (CO)", "EtOH (ch4o)", "EtOH(CO)", "EtOH (X2O)",
                   "ethanol (C2H4O2)", "| Name | Formula |\n| --- | --- |\n| EtOH | CO |",
                   "| Name | Formula |\n| --- | --- |\n| ethanol | CI |"):
         result = gate(token, rows, authorized_aliases=ALIASES)
@@ -453,6 +480,25 @@ def test_markdown_structure_and_grouped_numbers():
     grouped = "### 8.3. Data\n  7. Mass 1,234,567.25 + 1,234 = 1,235,801.25"
     assert verify(grouped, [{"amount": "1234567.25", "offset": 1234}]).passed
     assert verify("1,234 + 1,234 = 2,469", rows).ungrounded_numbers == ("2469",)
+
+
+@pytest.mark.parametrize("report,actual,unexpected", [
+    ("R1\n## 0.96 accuracy", "0.95", "0.96"),
+    ("R1\n## 1.5 increase", 10, "1.5"),
+    ("R1\n## 42 units", 10, "42"),
+    ("R1 The yield rose to\n42. Then it fell.", 10, "42"),
+    ("R1 The yield rose to\n42. Then it fell to\n43. End.", 10, "43"),
+])
+def test_markdown_keeps_reported_values(report, actual, unexpected):
+    result = polarity.verify_report_projection(report, [{"id": "R1", "v": actual}])
+    assert not result.passed and unexpected in result.ungrounded_numbers
+    assert any(v.code == "E_REPORT_UNGROUNDED_NUMBER" and v.span_text == unexpected for v in result.violations)
+
+
+def test_markdown_section_and_ordered_list_boundaries():
+    for report in ("## 2. Summary\n1. Item R1: 10\n2. Total: 10", "### 2.1.3 Data\n7. R1: 10",
+                   "7. R1: 10\n  8. Total: 10", "R1\n\n  7. Value: 10", "R1 results\n1. Value: 10\n9. Total: 10"):
+        assert polarity.verify_report_projection(report, [{"id": "R1", "v": 10}]).passed, report
 
 
 def test_exact_ids_and_group_totals():

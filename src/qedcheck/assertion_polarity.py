@@ -136,9 +136,10 @@ def classify_statistical_assertion(sentence: str, *, p_interval: tuple[float, fl
             mean, err = (abs(Fraction(x)) for x in m.groups())
             dm, de = (Fraction(10) ** exp / 2 for exp in exps)
             value_interval = value_interval or (max(0, mean-dm), mean + dm + err + de)
+            local = text[max(0, m.start() - 24):m.end() + 32]
             is_se = (err_kind or "").strip().casefold() in {"se", "sem", "standard_error", "standard error"} or (
-                re.search(r"\b(?:s\.?e\.?m?\.?|standard error)\b", text) and
-                not re.search(r"\b(?:s\.?d\.?|standard deviation|c\.?i\.?|confidence interval|iqr|interquartile|mad|range)\b", text))
+                re.search(r"\b(?:standard error|sem|s\.e(?:\.m)?)\b|\(\s*se\s*\)|(?:,|(?:±|\\pm|\+/-)\s*[\d.]+)\s*se\b", local) and
+                not re.search(r"\b(?:s\.?d\.?|standard deviation|c\.?i\.?|confidence interval|iqr|interquartile|mad|range)\b", local))
             if p_interval is None and is_se:
                 p_interval = (math.erfc(float((mean+dm)/(err-de))/math.sqrt(2)) if err > de else 0.0,
                               math.erfc(float(max(0, mean-dm)/(err+de))/math.sqrt(2)))
@@ -229,18 +230,17 @@ def _grounded(records: Sequence[_Record]) -> set[Fraction]:
 def _entities(records: Sequence[_Record], aliases: Mapping[str, str | _Record]):
     entities, formulas = defaultdict(set), set()
     for row in records:
-        known = {f for key in _FORMULAS if (f := normalize_chemical_formula(str(row.get(key, ""))))}
-        formulas.update(known)
-        for name in filter(None, map(row.get, _NAMES)):
-            entities[str(name).casefold()].update(known)
+        if known := {f for key in _FORMULAS if (f := normalize_chemical_formula(str(row.get(key, ""))))}:
+            formulas.update(known)
+            for name in filter(None, map(row.get, _NAMES)):
+                entities[str(name).casefold()].update(known)
     for name, target in aliases.items():
         canonical, formula = (target, target) if isinstance(target, str) else (target.get("canonical", ""), target.get("formula", ""))
         known = entities.get(canonical.casefold(), set())
-        f = normalize_chemical_formula(formula)
-        if f and (not known or f in known):
-            formulas.add(f)
-            entities[name.casefold()].add(f)
-        elif not f:
+        if f := normalize_chemical_formula(formula):
+            known = {f} if not known or f in known else set()
+        if known:
+            formulas.update(known)
             entities[name.casefold()].update(known)
     return entities, formulas
 
@@ -250,7 +250,6 @@ def verify_report_projection(report_markdown: str, canonical_records: Sequence[_
     def record_ids(rows: Sequence[_Record]) -> tuple[str, ...]:
         values = (next((r[k] for k in _IDS if r.get(k) not in (None, "")), None) for r in rows)
         return tuple(str(v) for v in values if v is not None)
-
     selected = [r for r in canonical_records if (selection_predicate(r) if callable(selection_predicate) else
                 all(_matches(r.get(k), v) for k, v in (selection_predicate or {}).items()))]
     ids, all_ids = record_ids(selected), record_ids(canonical_records)
@@ -260,7 +259,12 @@ def verify_report_projection(report_markdown: str, canonical_records: Sequence[_
     for m in re.finditer(_COUNT, text, re.I):
         if int(m[1] or m[2]) != len(selected):
             violations.append(ReportProjectionViolation("E_REPORT_SELECTION_MISMATCH", "Wrong selection count", m[0]))
-    text = re.sub(r"(?m)^(?:#{1,6}[ \t]+\d+(?:\.\d+)*\.?|[ \t]*\d+\.)(?=\s)", "", text)
+    lines, can_start = text.splitlines(keepends=True), True
+    for i, line in enumerate(lines):
+        marker = r"\d+" if can_start else "1"
+        lines[i], in_list = re.subn(rf"^[ \t]*{marker}\.(?=\s)", "", line)
+        can_start = bool(in_list) or not line.strip() or line.lstrip().startswith("#")
+    text = re.sub(r"(?m)^#{1,6}[ \t]+[1-9]\d*(?:(?:\.\d+)*\.|(?:\.[1-9]\d*){2,})(?=\s)", "", "".join(lines))
     reported = ()
     if all_ids:
         pattern = r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(all_ids, key=len, reverse=True))) + r")(?![\w-])"
@@ -273,7 +277,6 @@ def verify_report_projection(report_markdown: str, canonical_records: Sequence[_
         checked.append((name, token))
         if normalize_chemical_formula(token) not in entities.get(name.casefold(), ()):
             violations.append(ReportProjectionViolation("E_REPORT_ALIAS_MISMATCH", name, token))
-
     columns = None
     for line in text.splitlines():
         if "|" not in line:
@@ -287,7 +290,6 @@ def verify_report_projection(report_markdown: str, canonical_records: Sequence[_
             check_pair(cells[columns[0]], cells[columns[1]])
         elif not columns and len(cells) == 2 and cells[0] and normalize_chemical_formula(cells[1]):
             check_pair(*cells)
-
     def mask_formula(m: re.Match) -> str:
         token, prefix = m[0], text[max(0, m.start()-256):m.start()].rstrip()
         f = normalize_chemical_formula(token)
@@ -297,7 +299,7 @@ def verify_report_projection(report_markdown: str, canonical_records: Sequence[_
         specific = f and token != "IDs" and (re.search(r"[\d()]", token) or (not token.isupper() and sum(n for _, n in f) >= 2))
         if prefix.endswith("(") and (m[0].endswith(")") or text[m.end():].lstrip().startswith(")")):
             name = max((n for n in entities if re.search(r"(?<!\w)" + re.escape(n) + r"\s*\($", prefix, re.I)), key=len, default="")
-            if (name or specific) and (word := re.search(r"([\w.-]+)\s*\($", prefix)):
+            if (specific or name and (f is not None or re.search(r"\d", token))) and (word := re.search(r"([\w.-]+)\s*\($", prefix)):
                 check_pair(prefix[:-1].rstrip()[-len(name):] if name else word[1], token)
                 return " "
         if formulas and specific and f not in formulas and token.casefold() not in entities:
@@ -305,13 +307,11 @@ def verify_report_projection(report_markdown: str, canonical_records: Sequence[_
         return " " if formulas and (specific or f in formulas) else m[0]
     text = re.sub(r"\b[A-Za-z][A-Za-z0-9]*(?:\([A-Za-z0-9]+\)[A-Za-z0-9]*)*(?!\w)", mask_formula, text)
     grounded = _grounded(selected)
-
     def number(s: str) -> Fraction | None:
         try:
             return Fraction(s)
         except (ValueError, ZeroDivisionError):
             return None
-
     def equation(m: re.Match) -> str:
         parts = re.findall(rf"([+-]?)\s*({_VALUE})", m[1])
         parts[0] = ("", "".join(parts[0]))
