@@ -417,3 +417,25 @@ def test_offline_docker_formal_replay_v7_rational_and_pm_ci(tmp_path):
     assert cert.formal_verified is True
     assert cert.details["mutation"] == "REJECTED"
     assert cert.details["formal_replay"] == "PASS"
+
+
+@pytest.mark.parametrize("broken_bib", [
+    b"@article{broken, title={Unclosed\n",
+    b"\xff",
+])
+def test_unparseable_second_bib_suppresses_undefined_citation_key(broken_bib):
+    artifacts = {
+        "paper.tex": b"We cite \\cite{a2024,b2024,missing}.\n",
+        "refs1.bib": b"@article{a2024, title={First}, author={A. Example}, year={2024}}\n" * 2,
+        "refs2.bib": b"@article{b2024, title={Second}, author={B. Example}, year={2024}}\n" + broken_bib,
+    }
+    result = probe(ingest(artifacts), probe_packs=("arxiv_tex_math",))
+    kinds = {a.atom_kind for a in result.atoms}
+    assert "PROBE_ENVIRONMENT_OBSTACLE" in kinds
+    assert "DUPLICATE_BIBTEX_KEY" in kinds
+    assert "UNDEFINED_CITATION_KEY" not in kinds
+
+    artifacts["refs2.bib"] = b"@article{b2024, title={Second}, author={B. Example}, year={2024}}\n"
+    repaired = probe(ingest(artifacts), probe_packs=("arxiv_tex_math",))
+    assert not any(a.atom_kind == "PROBE_ENVIRONMENT_OBSTACLE" for a in repaired.atoms)
+    assert {a.metrics["cite_key"] for a in repaired.atoms if a.atom_kind == "UNDEFINED_CITATION_KEY"} == {"missing"}
