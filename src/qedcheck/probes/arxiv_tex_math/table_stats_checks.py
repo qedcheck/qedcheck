@@ -1,5 +1,6 @@
 from bisect import bisect_right; from dataclasses import dataclass; from fractions import Fraction; from hashlib import sha256; from io import StringIO; import csv, math, re; from typing import Any, Mapping
 from ...core.extractors import extract_token; from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, SourceLocator
+from ...stats_context import (_FWER_MULT_RE, _FDR_MULT_RE, _POSTHOC_MULT_RE, _UNADJ_STAT_RE, _GRIM_UNIT_RE, _TEX_BLK_PFX, _TEX_CUT_RE, _TEX_STOP_RE, _stat_clause_ctx, t_pvalue, t_upper_tail, t_lower_tail, t_tail_intervals, f_pvalue, chi2_pvalue, is_continuous_grim_header, is_continuous_grim_prose, is_non_arithmetic_mean, parse_caption_n_pct, caption_says_all_pct, table_captions, table_multiplicity_notes, scalar_null_beta, caption_combined_n)
 _T5, _T3, _FPMIN, _CF_EPS, _NUM_RE, _COMMA_NUM_RE, _TEX_NEG_RE = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY, ForensicTier.T3_EXPLAINED_BENIGN_PATTERN, 1.0e-300, 3.0e-14, re.compile(r"[+-]?\d+(?:\.\d+)?"), re.compile(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?"), re.compile(r"^(?:\$\s*-\s*\$|\u2212)\s*(?P<num>\d+(?:\.\d+)?)$")
 _PM_CELL_RE, _TEX_TAB_RE, _TEX_WRAP_RE = re.compile(r"^(?:\\(?:textbf|mathbf|mathrm)\s*\{\s*)?(?P<neg>\$\s*-\s*\$|\u2212)?(?P<mean>[+-]?\d+(?:\.\d+)?)(?:\s*\})?(?:\s*(?:\^\{[*†‡]+\}|\*+))?\s*(?:(?P<pct>\\?%)\s*)?(?:\$?\s*(?:\\pm|\u00b1)\s*\$?)\s*(?P<err>\d+(?:\.\d+)?)$"), re.compile(r"\\begin\{(tabular\*?|tabularx|longtable)\}"), re.compile(r"^\\(?:textbf|mathbf|mathrm|textrm|text|underline|emph|textit|mbox|mathit)\s*")
 _TEX_RULE_RE, _TOTAL_HDR_RE, _AVG_HDR_RE, _GRP_BREAK_HDR_RE = re.compile(r"^(?:\\(?:hline|toprule|midrule|bottomrule|end(?:first)?head|end(?:last)?foot)|\\(?:cline|noalign|rowcolor|cellcolor)\s*\{[^}]*\}|\\cmidrule(?:\([^)]*\))?\s*\{[^}]*\}|\\addlinespace(?:\s*\[[^\]]*\])?)+", re.I), re.compile(r"^(?:total|sum|overall\s+total)$", re.I), re.compile(r"^(?:avg\.?|average|mean)$", re.I), re.compile(r"^(?:total|sum|overall\s+total|all|avg\.?|average|mean)$", re.I)
@@ -7,12 +8,10 @@ _OVERLAP_AXIS_HDR_RE = re.compile(r"\b(?:stepped[\s-]*wedge|(?:control|ctrl|plac
 _OVERLAP_HDR_RE, _LONGITUDINAL_HDR_RE, _PCT_HDR_RE, _PCT_EXCL_RE = re.compile(_OVERLAP_AXIS_HDR_RE.pattern + r"|\b(?:(?<!non-)(?<!non\s)(?:cross-?over|overlap(?:ping)?)|multiple\s+responses?|cumulative)\b|\bcum\.(?!\w)", re.I), re.compile(r"\b(?:periods?|phases?|waves?|visits?|follow[\s-]*ups?|baseline|endline|midline|washout|time\s+\w+\s*\d+)\b", re.I), re.compile(r"\b(?:share|proportion|composition|distribution|percentage|pct)\b", re.I), re.compile(r"\b(?:accuracy|acc|score|loss|latency|win|f1|bleu|rouge|mmlu|gsm8k|error|success|pass|fail|drop|change|delta|rate)\b", re.I)
 _NON_ADD_RE, _ROW_NON_ADD_HDR_RE = re.compile(r"\b(?:mean|avg\.?|average|sd|std|stdev|se|sem|iqr|median|min|max|p|p-?value|pval|rate|ratio|accuracy|acc|f1|score|auc|auroc|bleu|rouge|perplexity|ppl|loss|latency|wall|runtime|elapsed|error|rmse|mae|mse|df|t|f|chi2|z|r|ci|year|age|pp|success|violations?|diff(?:erence)?|delta|learned|recall|precision|ndcg|mrr|fid|wer|cer)\b|pass@\d+|hit@\d+|%", re.I), re.compile(r"\b(?:mean|avg\.?|average|sd|std|stdev|se|sem|iqr|median|p|p-?value|pval|rate|ratio|accuracy|acc|f1|auc|auroc|bleu|rouge|perplexity|ppl|n|sample[\s_-]*size|year|id|df|tokens?|success|violations?)\b|%", re.I)
 _COL0_KEY_RE, _GRIM_N_HDR_RE, _GRIM_M_HDR_RE = re.compile(r"^(?:id|no\.?|#|index|idx|row|year|yr|date|month|day|step|epoch|round|iter|iteration|k|n|sample[\s_-]*size|subject|patient|participant|trial)$", re.I), re.compile(r"^(?:n|sample[\s_-]*size)(?:\s*\((?!.*?(?:mean|avg|average|median|std|sd))[^)]*\))?$", re.I), re.compile(r"^(?:(?:[\w\s]+\s+)?(?:mean|avg\.?|average)|m)(?:\s*(?:\([^)]*\)|[±].*|\\pm.*))?$", re.I)
-_GRIM_UNIT_RE, _INT_N_END, _FLOAT_END = re.compile(r"\b(?:tokens?|hours?|hrs?|ms|seconds?|secs?|mb|gb|kb|tb|db|dbm|usd|cost|loss|latency|rate|ratio|score|percent|pct|rounds?|accuracy|acc|auc|f1|bleu|rouge|perplexity|ppl|rmse|mae|mse|throughput|fps|runtime|mhz|ghz|khz|hz|continuous|minutes?|mins?|kg|g|mg|ug|cm|mm|km|ml|liters?|meters?|metres?|weights?|heights?|distances?|durations?|temperatures?|speeds?|velocities|concentrations?|doses?|pressures?|prices?|revenues?|incomes?|response\s+times?|reaction\s+times?)\b|%|\\\$|\$(?=\s*\d)", re.I), r"(?![0-9A-Za-z]|\.\d|,\d|,\s+\d{3}(?![0-9]|\.\d|\s*\\?%)|\\[,;! ]\s*\d|\{\s*,\s*\}\s*\d|[ \u00a0\u2009\u202f]\d{3}(?![0-9]|\.\d|\s*\\?%)|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])|\\?%))", r"(?![0-9eE]|\.\d|,\d|\\[,;! ]\s*\d|\{\s*,\s*\}\s*\d|[ \u00a0\u2009\u202f]\d{3}(?![0-9]|\.\d|\s*\\?%)|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])))"
+_INT_N_END, _FLOAT_END = r"(?![0-9A-Za-z]|\.\d|,\d|,\s+\d{3}(?![0-9]|\.\d|\s*\\?%)|\\[,;! ]\s*\d|\{\s*,\s*\}\s*\d|[ \u00a0\u2009\u202f]\d{3}(?![0-9]|\.\d|\s*\\?%)|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])|\\?%))", r"(?![0-9eE]|\.\d|,\d|\\[,;! ]\s*\d|\{\s*,\s*\}\s*\d|[ \u00a0\u2009\u202f]\d{3}(?![0-9]|\.\d|\s*\\?%)|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])))"
 _GRIM_N_TOK, _GRIM_M_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d+){_INT_N_END}|(?<![A-Za-z0-9_])[Ss]ample\s+[Ss]ize\s*[:=]\s*(?P<n2>\d+){_INT_N_END})", rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage)\s*\}}|(?<![A-Za-z0-9_\\])(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage))\s*\$?\s*=\s*(?P<m>[+-]?\d+\.\d+){_FLOAT_END})"
 _GRIM_PROSE_RES, _STAT_RE = (re.compile(rf"{_GRIM_N_TOK}(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;\n]){{1,48}}?){_GRIM_M_TOK}"), re.compile(rf"{_GRIM_M_TOK}(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;\n]){{1,48}}?){_GRIM_N_TOK}")), re.compile(rf"(?:(?P<t_tag>(?:\\(?:mathrm|textit|mathit)\s*\{{\s*t\s*\}}|(?<![A-Za-z0-9_\\])t)\s*(?:\\left\s*)?\(\s*(?:df\s*=\s*)?(?P<t_df1>[+-]?\d+(?:\.\d+)?)\s*(?:\\right\s*)?\))|(?P<f_tag>(?:\\(?:mathrm|textit|mathit)\s*\{{\s*F\s*\}}|(?<![A-Za-z0-9_\\])F)\s*(?:\\left\s*)?\(\s*(?P<f_df1>[+-]?\d+(?:\.\d+)?)\s*,\s*(?P<f_df2>[+-]?\d+(?:\.\d+)?)\s*(?:\\right\s*)?\))|(?P<x_tag>(?:\\chi\s*\^\s*\{{?\s*2\s*\}}?|χ2|(?<![A-Za-z0-9_\\])chi(?:\^2|2))\s*(?:\\left\s*)?\(\s*(?:df\s*=\s*)?(?P<x_df1>[+-]?\d+(?:\.\d+)?)(?:\s*,\s*[Nn]\s*=\s*\d+)?\s*(?:\\right\s*)?\)))\s*\$?\s*=\s*(?P<val>[+-]?(?:\d+(?:\.\d+)?|\.\d+)){_FLOAT_END}(?!\\|(?:\s*\$)?(?:[\s~]|\\[,;! ])*\\?%)\$?\s*[,;\s(]\s*\$?\s*(?:\\(?:mathrm|textit|mathit)\s*\{{\s*p\s*\}}|(?<![A-Za-z0-9_\\])p)\s*\$?\s*(?P<op>\\leqslant|\\leq|\\le(?![A-Za-z])|\\geqslant|\\geq|\\ge(?![A-Za-z])|<=|>=|<|>|=)\s*\$?\s*(?P<p>[+-]?(?:\d+(?:\.\d+)?|\.\d+)){_FLOAT_END}(?!\\|(?:\s*\$)?(?:[\s~]|\\[,;! ])*\\?%)")
-_FWER_MULT_RE, _FDR_MULT_RE, _TEX_STAT_WRAP_RE = re.compile(r"\b(?:tukey(?:'s|\u2019s)?|hsd|bonferroni|holm|scheff[eé]|dunnett|[sš]id[aá]k|games[\s-]*howell|post[\s-]*hoc)\b", re.I), re.compile(r"\b(?:fdr|benjamini|hochberg|by[\s-]*adjusted|p[_\s-]*(?:adj|corr|adjusted|corrected)|(?:adjusted|corrected)\s+p\b|q\s*=)", re.I), re.compile(r"(?:\\(?:mathrm|textit|mathit)\s*\{\s*(?:t|F)\s*\}|(?<![A-Za-z0-9_\\])(?:t|F|chi(?:\^2|2))|\\chi\s*\^\s*\{?\s*2\s*\}?|χ2)\s*(?:\\left\s*)?\(\s*(?:df\s*=\s*)?[+-]?\d[^)\n]*(?:\)|\s*$)")
-_UNADJ_PAT, _TEX_BLK_PFX = r"\b(?:unadjusted|uncorrected|raw\s+p|pre-?(?:correction|adjustment)|without\s+(?:(?:any|multiplicity|p-?value)\s+)?(?:correction|adjustment))\b", (r"\begin", r"\end", r"\section", r"\subsection", r"\subsubsection", r"\paragraph", r"\item", r"\hline", r"\toprule", r"\midrule", r"\bottomrule")
-_UNADJ_STAT_RE, _CONT_OVR_RE, _CONT_CUE_RE, _ABBR_END_RE, _CONTRAST_SPLIT_RE, _SENT_END_RE, _TEX_STOP_RE, _TEX_CUT_RE = re.compile(_UNADJ_PAT, re.I), re.compile(_UNADJ_PAT + r"|\b(?:separate(?:ly)?|independent(?:ly)?)\b", re.I), re.compile(r"^(?:lastly|finally|similarly|likewise|furthermore|moreover|in\s+addition|additionally|by\s+contrast|in\s+contrast|conversely|however|meanwhile|next|second(?:ly)?|third(?:ly)?)\b(?!-)", re.I), re.compile(r"(?:\b(?:et\s+al|fig|figs|tab|sec|eq|ref|refs|vs|e\.g|i\.e|cf|ca|approx|avg|std|no|vol|pp|dr|prof|mr|mrs|ms|jr|sr))\.\Z", re.I), re.compile(r"(?:[,;]\s*|\s+\b)whereas\b|[,;]\s*(?:while|but)\b", re.I), re.compile(r"[.!?][\"'\])]*(?:\s+|$)"), re.compile(r"\\(?:begin|end|caption)\s*\{|\\(?:section|subsection|subsubsection|paragraph|item|hline|toprule|midrule|bottomrule)\b"), re.compile(r"\\(?:begin|end)\s*\{[^}]*\}|\\caption\s*\{")
+_TEX_STAT_WRAP_RE = re.compile(r"(?:\\(?:mathrm|textit|mathit)\s*\{\s*(?:t|F)\s*\}|(?<![A-Za-z0-9_\\])(?:t|F|chi(?:\^2|2))|\\chi\s*\^\s*\{?\s*2\s*\}?|χ2)\s*(?:\\left\s*)?\(\s*(?:df\s*=\s*)?[+-]?\d[^)\n]*(?:\)|\s*$)")
 _HDR_N_RE, _N_PCT_LBL_RE, _K_PCT_CELL_RE, _K_PCT_TEX_RE, _ROW_N_OVR_RE, _TBL_NPCT_CAVEAT_RE, _OP_MAP = re.compile(r"\(\s*[Nn]\s*=\s*(\d+)\s*\)"), re.compile(r"\b(?:n|no\.?|number|count)\s*\(\s*%\s*\)", re.I), re.compile(r"^(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*%?\s*\)$"), re.compile(r"^(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*(?:\\?%)?\s*\)$"), re.compile(r"\b(?:[Nn]\s*=\s*\d+|mean|sd|std|iqr|median|ci|se)\b", re.I), re.compile(r"\b(?:weighted|adjusted|missing|imputed|multiple|overlap|survey)\b", re.I), {r"\leqslant": "<=", r"\leq": "<=", r"\le": "<=", "<=": "<=", "≤": "<=", r"\geqslant": ">=", r"\geq": ">=", r"\ge": ">=", ">=": ">=", "≥": ">=", "<": "<", ">": ">", "=": "="}
 def _atom_hash(*parts: Any) -> str: return sha256("\0".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:20]
 def _dec_places(tok: str) -> int: return len(s.split(".", 1)[1]) if "." in (s := tok.strip()) else 0
@@ -22,68 +21,10 @@ def _strip_tex_comment(line: str) -> str:
     i = 0
     while i < len(line) and line[i] != "%": i += 2 if line[i] == "\\" else 1
     return line[:i]
-def _local_stat_clause(text: str, start: int, end: int) -> str:
-    lo, hi, n, clp = start, end, len(text), False
-    for _ in range(80):
-        if lo <= 0 or (ch := text[lo - 1]) in ")[];\n" or (ch == "." and not (0 < lo - 1 < n - 1 and text[lo - 2].isdigit() and text[lo].isdigit())) or (ch == "(" and clp): break
-        clp, lo = clp or ch == "(", lo - 1
-    for _ in range(40):
-        if hi >= n or text[hi] in "()[];\n" or (text[hi] == "." and not (0 < hi < n - 1 and text[hi - 1].isdigit() and text[hi + 1].isdigit())): break
-        hi += 1
-    return text[lo:hi]
-def _stat_clause_ctx(lines: list[str], idx: int, target: str, start: int, end: int, *, stop_fn: Any, cut_re: re.Pattern[str] | None = None, cur_stop: bool = False) -> str:
-    nxt_t = (" " + lines[idx + 1].lstrip()) if (not target[end:].strip() and idx + 1 < len(lines) and not stop_fn(lines[idx + 1])) else ""; local, post = _local_stat_clause(target, start, end), (pm.group(0) if (pm := re.match(r"^(?:[^,;\n.]|\.(?=\d))*", (target[end:] + nxt_t)[:40])) else "")
-    if _UNADJ_STAT_RE.search(post) or _FWER_MULT_RE.search(local) or _UNADJ_STAT_RE.search(local): return (target[start:end] + post) if _UNADJ_STAT_RE.search(post) else local
-    cuts = list(cut_re.finditer(target, 0, start)) if cut_re else []; cut_pos, prev_parts, sent_breaks = (cuts[-1].end() if cuts else 0), [], 0
-    if not cuts and not cur_stop:
-        for j in range(idx - 1, max(-1, idx - 9), -1):
-            if stop_fn(lines[j]) or not (s := lines[j].strip()): break
-            prev_parts.append(s); sent_breaks += sum(1 for m in _SENT_END_RE.finditer(s) if not _ABBR_END_RE.search(s[:m.start() + 1]))
-            if sent_breaks >= 2: break
-    lead = (" ".join(reversed(prev_parts)) + " ") if prev_parts else ""; para, abs_s, abs_e, breaks = lead + target[cut_pos:], len(lead) + start - cut_pos, len(lead) + end - cut_pos, [0]
-    for m in _SENT_END_RE.finditer(para, 0, abs_s):
-        if not (para[p := m.start()] == "." and ((p + 1 < len(para) and para[p + 1].isdigit()) or _ABBR_END_RE.search(para[:p + 1]))): breaks.append(m.end())
-    cur_s = breaks[-1]; pre = para[cur_s:abs_s]; cs = list(_CONTRAST_SPLIT_RE.finditer(pre)); pre = pre[cs[-1].start():] if cs else pre; pre = pre[sc + 1:] if (sc := pre.rfind(";")) >= 0 and _CONT_OVR_RE.search(pre[sc + 1:]) else pre
-    if _FWER_MULT_RE.search(pre) or _UNADJ_STAT_RE.search(pre): return pre + target[start:end]
-    if len(breaks) >= 2 and _CONT_CUE_RE.match(pre.lstrip()) and not _CONT_OVR_RE.search(para[cur_s:abs_e] + post) and (_FWER_MULT_RE.search(ps := para[breaks[-2]:cur_s]) or _FDR_MULT_RE.search(ps)) and not _UNADJ_STAT_RE.search(ps): return ps + pre + target[start:end]
-    return local if _FDR_MULT_RE.search(local) else (pre + target[start:end] if _FDR_MULT_RE.search(pre) else local)
-def _betacf(a: float, b: float, x: float) -> float:
-    qab, qap, qam, c = a + b, a + 1.0, a - 1.0, 1.0; h = d = 1.0 / _nz(1.0 - qab * x / qap)
-    for m in range(1, 301):
-        m2, delta = 2 * m, 1.0
-        for aa in (m * (b - m) * x / ((qam + m2) * (a + m2)), -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))): d, c = 1.0 / _nz(1.0 + aa * d), _nz(1.0 + aa / c); delta = d * c; h *= delta
-        if abs(delta - 1.0) <= _CF_EPS: break
-    return h
-def _reg_inc_beta(a: float, b: float, x: float) -> float:
-    if x <= 0.0 or x >= 1.0: return 0.0 if x <= 0.0 else 1.0
-    bt = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1.0 - x)); return min(1.0, max(0.0, bt * _betacf(a, b, x) / a if x < (a + 1.0) / (a + b + 2.0) else 1.0 - bt * _betacf(b, a, 1.0 - x) / b))
-def _reg_upper_gamma(a: float, x: float) -> float:
-    if x <= 0.0: return 1.0
-    log_pref = -x + a * math.log(x) - math.lgamma(a)
-    if x < a + 1.0:
-        term = total = 1.0 / a; ap = a
-        for _ in range(1, 10000):
-            ap += 1.0; term *= x / ap; total += term
-            if abs(term) <= abs(total) * _CF_EPS: break
-        return min(1.0, max(0.0, 1.0 - total * math.exp(log_pref)))
-    b, c, d = x + 1.0 - a, 1.0 / _FPMIN, 1.0 / _nz(x + 1.0 - a); h = d
-    for i in range(1, 10000):
-        an = -i * (i - a); b += 2.0; d, c = 1.0 / _nz(an * d + b), _nz(b + an / c); delta = d * c; h *= delta
-        if abs(delta - 1.0) <= _CF_EPS: break
-    return min(1.0, max(0.0, math.exp(log_pref) * h))
-def t_pvalue(t_abs: float, df: float) -> float:
-    if df <= 0.0: raise ValueError("E_NONPOSITIVE_DF")
-    return 1.0 if (ta := abs(t_abs)) == 0.0 else _reg_inc_beta(0.5 * df, 0.5, 0.0 if ta > 1.0e150 else df / (df + ta * ta))
-def f_pvalue(f_val: float, df1: float, df2: float) -> float:
-    if df1 <= 0.0 or df2 <= 0.0 or f_val < 0.0: raise ValueError("E_INVALID_F_DOMAIN")
-    return 1.0 if f_val == 0.0 else _reg_inc_beta(0.5 * df2, 0.5 * df1, df2 / (df2 + df1 * f_val))
-def chi2_pvalue(x2: float, df: float) -> float:
-    if df <= 0.0 or x2 < 0.0: raise ValueError("E_INVALID_CHI2_DOMAIN")
-    return 1.0 if x2 == 0.0 else _reg_upper_gamma(0.5 * df, 0.5 * x2)
 @dataclass(frozen=True)
 class _Cell: text: str; raw_token: str | None; val: Fraction | None; decimals: int; locator: SourceLocator | None; had_pct: bool = False; had_dollar: bool = False; numeric_like: bool = False; src_loc: SourceLocator | None = None; span: int = 1
 @dataclass(frozen=True)
-class _Table: headers: tuple[_Cell, ...]; rows: tuple[tuple[_Cell, ...], ...]; non_additive: frozenset[int] = frozenset()
+class _Table: headers: tuple[_Cell, ...]; rows: tuple[tuple[_Cell, ...], ...]; non_additive: frozenset[int] = frozenset(); caption: str = ""
 def _tex_loc(rel_path: str, raw_bytes: bytes, file_sha: str, line_no: int, start: int, end: int, raw_token: str, key: str) -> SourceLocator:
     loc = SourceLocator(rel_path, rel_path, file_sha, "tex_line_v1", coord=f"L{line_no}@{start}:{end}", series_key=key, raw_token=raw_token)
     if extract_token(raw_bytes, loc) != raw_token: raise ValueError("E_TEX_LOCATOR_TOKEN_MISMATCH")
@@ -138,6 +79,7 @@ def _parse_tex_tables(rel_path: str, raw_bytes: bytes) -> list[_Table]:
     stripped, starts, pos = [_strip_tex_comment(line) for line in lines], [], 0
     for line in stripped: starts.append(pos); pos += len(line) + 1
     joined, tables, search_at = "\n".join(stripped), [], 0
+    tcaps = table_captions(joined)
     while m := _TEX_TAB_RE.search(joined, search_at):
         env, opt = m.group(1), re.match(r"\s*(?:\[[^\]]*\])?", joined[m.end():]); cur = m.end() + (opt.end() if opt else 0)
         for _ in range(1 + (env in {"tabular*", "tabularx"})):
@@ -174,14 +116,15 @@ def _parse_tex_tables(rel_path: str, raw_bytes: bytes) -> list[_Table]:
                 row_cells.append(_Cell(_clean_tex_label(raw_sub), tok, val, dec, loc, pct, dlr, val is not None or is_kpct or bool(_COMMA_NUM_RE.fullmatch(raw_sub)), src_loc or loc, colspan))
                 row_cells.extend(_Cell("", None, None, 0, None) for _ in range(colspan - 1))
             if any(c.text or c.val is not None for c in row_cells): parsed_rows.append(row_cells)
-        while parsed_rows and sum(bool(c.text) for c in parsed_rows[-1]) <= 1 and all(c.val is None for c in parsed_rows[-1]): parsed_rows.pop()
+        while parsed_rows and sum(bool(c.text) for c in parsed_rows[-1]) <= 1 and all(c.val is None for c in parsed_rows[-1]) and not any(scalar_null_beta(c.text) is not None for c in parsed_rows[-1]): parsed_rows.pop()
         first_num = next((i for i, r in enumerate(parsed_rows) if any(c.numeric_like for c in r)), len(parsed_rows)) or 1
         if first_num >= len(parsed_rows): continue
         hdr_rows, ncols = parsed_rows[:first_num], max(map(len, parsed_rows))
         while len(hdr_rows) > 1 + (hdr_rows[0][0].span == ncols) and any(_CENSORED_RE.fullmatch(c.text) for c in hdr_rows[-1]) and not any(_GRP_BREAK_HDR_RE.fullmatch(c.text) for c in hdr_rows[-1]): hdr_rows.pop()
         hdrs = tuple(next((h[j] for h in reversed(hdr_rows) if j < len(h) and h[j].text), _Cell("", None, None, 0, None)) for j in range(ncols))
         non_additive = frozenset(k for h in hdr_rows for j, c in enumerate(h) if c.span < ncols and _NON_ADD_RE.search(c.text) for k in range(j, j + c.span))
-        tables.append(_Table(hdrs, tuple(map(tuple, parsed_rows[len(hdr_rows):])), non_additive))
+        cap = next((c for cs_, ce_, c in tcaps if cs_ <= m.start() <= ce_), "")
+        tables.append(_Table(hdrs, tuple(map(tuple, parsed_rows[len(hdr_rows):])), non_additive, cap))
     return tables
 def _csv_rc_loc(rel_path: str, raw_bytes: bytes, file_sha: str, r_idx: int, c_idx: int, raw_cell: str) -> SourceLocator:
     loc = SourceLocator(rel_path, rel_path, file_sha, "csv_rc_v1", coord=f"{r_idx}:{c_idx}", series_key=f"{rel_path}:R{r_idx}C{c_idx}", raw_token=raw_cell)
@@ -229,7 +172,7 @@ def _grim_check(rel_path: str, loc_n: SourceLocator, loc_m: SourceLocator, n_tok
 def scan_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> tuple[list[EvidenceAtom], list[FormalObligation]]:
     atoms, obs, seen = [], [], set()
     for tbl in _parse_tables(rel_path, raw_bytes):
-        n_cols, m_cols = [j for j, h in enumerate(tbl.headers) if _GRIM_N_HDR_RE.fullmatch(h.text)], [j for j, h in enumerate(tbl.headers) if _GRIM_M_HDR_RE.fullmatch(h.text) and not _GRIM_UNIT_RE.search(h.text) and not h.had_dollar]
+        n_cols, m_cols = [j for j, h in enumerate(tbl.headers) if _GRIM_N_HDR_RE.fullmatch(h.text)], [j for j, h in enumerate(tbl.headers) if _GRIM_M_HDR_RE.fullmatch(h.text) and not is_continuous_grim_header(h.text) and not is_non_arithmetic_mean(h.text) and not h.had_dollar]
         if not n_cols or not m_cols: continue
         for row in tbl.rows:
             if n_cols[0] >= len(row) or not row[n_cols[0]].raw_token or not row[n_cols[0]].locator: continue
@@ -243,6 +186,7 @@ def scan_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> tuple[list[Evi
             for pat in _GRIM_PROSE_RES:
                 for m in pat.finditer(stripped):
                     if _GRIM_UNIT_RE.search(re.split(r"[.;!?\n]", stripped[:m.start()])[-1][-80:] + " " + m.group(0) + " " + re.split(r"[.;!?\n]", stripped[m.end():])[0][:32]): continue
+                    if is_continuous_grim_prose(stripped, m.start(), m.end(), m.end("m")) or is_non_arithmetic_mean(stripped[max(0, m.start("m") - 24):m.end("m")]): continue
                     ng = "n" if m.group("n") is not None else "n2"; ntok, mtok = m.group(ng), m.group("m")
                     loc_n, loc_m = _tex_loc(rel_path, raw_bytes, file_sha, line_no, m.start(ng), m.end(ng), ntok, f"{rel_path}:L{line_no}:grim_n"), _tex_loc(rel_path, raw_bytes, file_sha, line_no, m.start("m"), m.end("m"), mtok, f"{rel_path}:L{line_no}:grim_m")
                     if (loc_n.coord, loc_m.coord) not in seen and (res := _grim_check(rel_path, loc_n, loc_m, ntok, mtok)): seen.add((loc_n.coord, loc_m.coord)); atoms.append(res[0]); obs.append(res[1])
@@ -272,23 +216,39 @@ def _check_axis(rel_path: str, axis: str, sum_lbl: str, title_lbl: str, data: li
 def scan_table_n_pct_cells(rel_path: str, raw_bytes: bytes, counts: dict[str, int] | None = None) -> list[EvidenceAtom]:
     atoms = []
     for t_idx, tbl in enumerate(_parse_tables(rel_path, raw_bytes)):
+        is_wt, override_n = parse_caption_n_pct(tbl.caption)
+        if is_wt:
+            continue
         col_n: dict[int, int] = {j: int(hm.group(1)) for j, h in enumerate(tbl.headers) if (hm := _HDR_N_RE.search(h.text))}
         if tbl.rows and tbl.rows[0] and tbl.rows[0][0].text.strip().upper() == "N":
             for j, c in enumerate(tbl.rows[0][1:], 1):
                 if c.text.strip().isdigit(): col_n.setdefault(j, int(c.text.strip()))
+        if not col_n:
+            continue
+        npct_rows = [r for r in tbl.rows if r and _N_PCT_LBL_RE.search(r[0].text) and not _ROW_N_OVR_RE.search(r[0].text)]
+        # Caption N substitutes only smaller subgroup denominators, never multi-arm pooled totals.
+        combined_cap = override_n is not None and len(col_n) >= 2 and (override_n == sum(col_n.values()) or caption_combined_n(tbl.caption))
+        use_ovr = override_n is not None and override_n > 0 and not combined_cap and (len(npct_rows) == 1 or caption_says_all_pct(tbl.caption))
         active_npct = sub_ovr = False
-        if not col_n: continue
         for r_idx, row in enumerate(tbl.rows):
             lbl = row[0].text if row else ""
             if len(row) == 1 or all(not c.text.strip() for c in row[1:]): sub_ovr = bool(_ROW_N_OVR_RE.search(lbl) or _TBL_NPCT_CAVEAT_RE.search(lbl))
             active_npct = (not (_TBL_NPCT_CAVEAT_RE.search(lbl) or _ROW_N_OVR_RE.search(lbl))) if _N_PCT_LBL_RE.search(lbl) else (False if (("(" in lbl and ")" in lbl) or _ROW_N_OVR_RE.search(lbl)) else active_npct)
-            if not active_npct or sub_ovr: continue
-            for j, n_val in col_n.items():
-                if n_val <= 0 or j >= len(row) or (j < len(tbl.headers) and _TBL_NPCT_CAVEAT_RE.search(tbl.headers[j].text)) or not (cm := _K_PCT_CELL_RE.fullmatch(row[j].text.strip())) or (k_val := int(cm.group(1))) > n_val: continue
-                pct_tok = cm.group(2); (counts.__setitem__("table_n_pct_cells_evaluated", counts.get("table_n_pct_cells_evaluated", 0) + 1) if counts is not None else None)
+            if not active_npct or sub_ovr:
+                continue
+            for j, col_n_val in col_n.items():
+                n_val = override_n if (use_ovr and override_n is not None and override_n < col_n_val) else col_n_val
+                if n_val <= 0 or j >= len(row) or (j < len(tbl.headers) and _TBL_NPCT_CAVEAT_RE.search(tbl.headers[j].text)) or not (cm := _K_PCT_CELL_RE.fullmatch(row[j].text.strip())) or (k_val := int(cm.group(1))) > n_val:
+                    continue
+                pct_tok = cm.group(2)
+                if counts is not None: counts["table_n_pct_cells_evaluated"] = counts.get("table_n_pct_cells_evaluated", 0) + 1
                 if abs(Fraction(k_val * 100, n_val) - Fraction(pct_tok)) > Fraction(1, 2 * 10**_dec_places(pct_tok)) + Fraction(1, 10**9):
-                    aid = "tnpct-" + _atom_hash(rel_path, t_idx, r_idx, j, k_val, n_val, pct_tok); atoms.append(EvidenceAtom(aid, "TABLE_N_PCT_DISCREPANCY", _T5, ((row[j].src_loc,) if row[j].src_loc else ()), metrics={"n": n_val, "k": k_val, "reported_pct": pct_tok}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path}))
+                    aid = "tnpct-" + _atom_hash(rel_path, t_idx, r_idx, j, k_val, n_val, pct_tok)
+                    locs = (row[j].src_loc,) if row[j].src_loc else ()
+                    atoms.append(EvidenceAtom(aid, "TABLE_N_PCT_DISCREPANCY", _T5, locs, metrics={"n": n_val, "k": k_val, "reported_pct": pct_tok}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path}))
     return atoms
+
+
 def scan_table_arithmetic(rel_path: str, raw_bytes: bytes) -> tuple[list[EvidenceAtom], list[FormalObligation]]:
     atoms, obs = [], []
     for t_idx, tbl in enumerate(_parse_tables(rel_path, raw_bytes)):
@@ -310,38 +270,64 @@ def scan_table_arithmetic(rel_path: str, raw_bytes: bytes) -> tuple[list[Evidenc
                 pct_cells = [row[j] for j in range(1, ncols) if j < len(row) and not (j < len(tbl.headers) and (_TOTAL_HDR_RE.fullmatch(tbl.headers[j].text) or _AVG_HDR_RE.fullmatch(tbl.headers[j].text)))] if start_col == 1 else []
                 _check_axis(rel_path, f"t{t_idx}_row{r_idx}", last_hdr, rlbl, row[grp_start:ncols - 1], tgt, pct_cells, "row_label", atoms, obs, allow_sum=row_sum_ok, overlap_axis=row_ov)
     return atoms, obs
+def _intervals_ok(tails: list[tuple[float, float, float]], p_val: float, hu_p: float, op: str) -> bool:
+    # A candidate interval is consistent when overlap (or exact value) holds; two candidates are OR-ed.
+    for lo, hi, exact in tails:
+        ok = ((lo - hu_p <= p_val <= hi + hu_p) or abs(p_val - exact) <= 1e-4) if op == "=" else (lo <= p_val + 1e-9 if op in {"<", "<="} else hi >= p_val - 1e-9)
+        if ok: return True
+    return False
 def _eval_stat_match(rel_path: str, line_no: int, start: int, loc: SourceLocator, m: re.Match[str], local_clause: str, counts: dict[str, int] | None = None) -> EvidenceAtom | None:
-    val_tok, p_tok, op = m.group("val"), m.group("p"), _OP_MAP[m.group("op")]; stat_val, p_val = float(val_tok), float(p_tok); kind, dfs, p_fn = (("t", (float(m.group("t_df1")),), lambda v, d=float(m.group("t_df1")): t_pvalue(v, d)) if m.group("t_tag") else ("F", (float(m.group("f_df1")), float(m.group("f_df2"))), lambda v, d1=float(m.group("f_df1")), d2=float(m.group("f_df2")): f_pvalue(v, d1, d2)) if m.group("f_tag") else ("chi2", (float(m.group("x_df1")),), lambda v, d=float(m.group("x_df1")): chi2_pvalue(v, d))); df_val: Any = dfs[0] if len(dfs) == 1 else list(dfs)
+    val_tok, p_tok, op = m.group("val"), m.group("p"), _OP_MAP[m.group("op")]
+    stat_val, p_val = float(val_tok), float(p_tok)
+    kind, dfs, p_fn = (("t", (float(m.group("t_df1")),), lambda v, d=float(m.group("t_df1")): t_pvalue(v, d)) if m.group("t_tag") else ("F", (float(m.group("f_df1")), float(m.group("f_df2"))), lambda v, d1=float(m.group("f_df1")), d2=float(m.group("f_df2")): f_pvalue(v, d1, d2)) if m.group("f_tag") else ("chi2", (float(m.group("x_df1")),), lambda v, d=float(m.group("x_df1")): chi2_pvalue(v, d)))
+    df_val: Any = dfs[0] if len(dfs) == 1 else list(dfs)
     if p_val < 0.0 or p_val > 1.0 or (kind in {"F", "chi2"} and stat_val < 0.0) or any(d <= 0.0 for d in dfs):
         aid = "statdom-" + _atom_hash(rel_path, line_no, start); return EvidenceAtom(aid, "INVALID_STATISTICAL_DOMAIN", _T5, (loc,), metrics={"stat_kind": kind, "df": df_val, "stat_value": stat_val, "reported_op": op, "reported_p": p_val}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no})
     hu_stat, hu_p = 0.5 * 10 ** (-_dec_places(val_tok)), 0.5 * 10 ** (-_dec_places(p_tok))
-    p_max, p_min, p_exact = p_fn(max(0.0, abs(stat_val) - hu_stat)), p_fn(abs(stat_val) + hu_stat), p_fn(abs(stat_val))
-    is_fwer, is_fdr = bool(_FWER_MULT_RE.search(local_clause)), bool(_FDR_MULT_RE.search(local_clause))
-    if _UNADJ_STAT_RE.search(local_clause) and not ((ip := (pm.rsplit("(", 1)[1] if "(" in (pm := local_clause[:local_clause.rfind(m.group(0))]) else "") if m.group(0) in local_clause else "") and (_FWER_MULT_RE.search(ip) or _FDR_MULT_RE.search(ip))): is_fwer = is_fdr = False
-    if counts is not None and isinstance(tr := counts.get("_eval_trace"), list): tr.append((rel_path, line_no, kind, df_val, stat_val, op, p_val, ("adjusted" if (is_fwer or is_fdr) else "unadjusted")))
-    if is_fwer or is_fdr:
+    tails = t_tail_intervals(local_clause, stat_val, hu_stat, dfs[0]) if kind == "t" else None
+    is_fwer, is_fdr, is_post = bool(_FWER_MULT_RE.search(local_clause)), bool(_FDR_MULT_RE.search(local_clause)), bool(_POSTHOC_MULT_RE.search(local_clause))
+    if _UNADJ_STAT_RE.search(local_clause) and not ((ip := (pm.rsplit("(", 1)[1] if "(" in (pm := local_clause[:local_clause.rfind(m.group(0))]) else "") if m.group(0) in local_clause else "") and (_FWER_MULT_RE.search(ip) or _FDR_MULT_RE.search(ip) or _POSTHOC_MULT_RE.search(ip))): is_fwer = is_fdr = is_post = False
+    if counts is not None and isinstance(tr := counts.get("_eval_trace"), list): tr.append((rel_path, line_no, kind, df_val, stat_val, op, p_val, ("adjusted" if (is_fwer or is_fdr or is_post) else "unadjusted")))
+    if is_fwer or is_fdr or is_post:
         if counts is not None: counts["statcheck_adjusted_evaluated"] = counts.get("statcheck_adjusted_evaluated", 0) + 1
-        if is_fwer and op in {"=", "<", "<="} and p_val + (hu_p if op == "=" else 1e-9) < p_min:
-            aid = "stat-" + _atom_hash(rel_path, line_no, start); return EvidenceAtom(aid, "STATCHECK_PVALUE_INCONSISTENCY", _T5, (loc,), metrics={"stat_kind": kind, "df": df_val, "stat_value": stat_val, "reported_op": op, "reported_p": p_val, "computed_p_min": p_min, "computed_p_max": p_max, "decision_reversal": (((p_val < 0.05) if op == "=" else (p_val <= 0.05)) and p_min > 0.05)}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no})
-        aid = "statadj-" + _atom_hash(rel_path, line_no, start); return EvidenceAtom(aid, "STATCHECK_MULTIPLICITY_ADJUSTED", _T3, (loc,), metrics={"adjustment": ("fwer_upward" if is_fwer else "fdr_or_generic"), "stat_kind": kind, "df": df_val, "stat_value": stat_val, "reported_op": op, "reported_p": p_val}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no})
+        p_min, p_max = p_fn(abs(stat_val) + hu_stat), p_fn(max(0.0, abs(stat_val) - hu_stat))
+        eff_p_min = min(t[0] for t in tails) if tails is not None else p_min
+        eff_p_max = max(t[1] for t in tails) if tails is not None else p_max
+        if is_fwer and not is_post and op in {"=", "<", "<="} and p_val + (hu_p if op == "=" else 1e-9) < eff_p_min:
+            aid = "stat-" + _atom_hash(rel_path, line_no, start); return EvidenceAtom(aid, "STATCHECK_PVALUE_INCONSISTENCY", _T5, (loc,), metrics={"stat_kind": kind, "df": df_val, "stat_value": stat_val, "reported_op": op, "reported_p": p_val, "computed_p_min": eff_p_min, "computed_p_max": eff_p_max, "decision_reversal": (((p_val < 0.05) if op == "=" else (p_val <= 0.05)) and eff_p_min > 0.05)}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no})
+        adj_kind = "posthoc_or_resampling" if is_post else ("fwer_upward" if is_fwer else "fdr_or_generic")
+        aid = "statadj-" + _atom_hash(rel_path, line_no, start); return EvidenceAtom(aid, "STATCHECK_MULTIPLICITY_ADJUSTED", _T3, (loc,), metrics={"adjustment": adj_kind, "stat_kind": kind, "df": df_val, "stat_value": stat_val, "reported_op": op, "reported_p": p_val}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no})
     if counts is not None: counts["statcheck_unadjusted_evaluated"] = counts.get("statcheck_unadjusted_evaluated", 0) + 1
-    if not (((p_val + hu_p < p_min or p_val - hu_p > p_max) and abs(p_val - p_exact) > 1e-4) if op == "=" else (p_min > p_val + 1e-9) if op in {"<", "<="} else (p_max < p_val - 1e-9)): return None
+    if tails is not None:
+        if _intervals_ok(tails, p_val, hu_p, op): return None
+        p_min, p_max = min(t[0] for t in tails), max(t[1] for t in tails)
+    else:
+        p_max, p_min, p_exact = p_fn(max(0.0, abs(stat_val) - hu_stat)), p_fn(abs(stat_val) + hu_stat), p_fn(abs(stat_val))
+        bad = ((p_val + hu_p < p_min or p_val - hu_p > p_max) and abs(p_val - p_exact) > 1e-4) if op == "=" else ((p_min > p_val + 1e-9) if op in {"<", "<="} else (p_max < p_val - 1e-9))
+        if not bad: return None
     rev = (((op == "=" and p_val < 0.05) or (op in {"<", "<="} and p_val <= 0.05)) and p_min > 0.05) or (op in {"=", ">", ">="} and p_val >= 0.05 and p_max < 0.05)
-    aid = "stat-" + _atom_hash(rel_path, line_no, start); return EvidenceAtom(aid, "STATCHECK_PVALUE_INCONSISTENCY", _T5, (loc,), metrics={"stat_kind": kind, "df": df_val, "stat_value": stat_val, "reported_op": op, "reported_p": p_val, "computed_p_min": p_min, "computed_p_max": p_max, "decision_reversal": rev}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no})
+    aid = "stat-" + _atom_hash(rel_path, line_no, start)
+    return EvidenceAtom(aid, "STATCHECK_PVALUE_INCONSISTENCY", _T5, (loc,), metrics={"stat_kind": kind, "df": df_val, "stat_value": stat_val, "reported_op": op, "reported_p": p_val, "computed_p_min": p_min, "computed_p_max": p_max, "decision_reversal": rev}, basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no})
 def scan_statcheck_intervals(rel_path: str, raw_bytes: bytes, counts: dict[str, int] | None = None) -> tuple[list[EvidenceAtom], list[FormalObligation]]:
     if not rel_path.casefold().endswith(".tex"): return [], []
-    file_sha, atoms, stripped_lines, stop = sha256(raw_bytes).hexdigest(), [], [_strip_tex_comment(ln) for ln in raw_bytes.decode("utf-8", errors="strict").splitlines()], lambda ln: not ln.strip() or bool(_TEX_STOP_RE.search(ln)) or ln.rstrip().endswith(r"\\")
+    file_sha, atoms, stripped_lines = sha256(raw_bytes).hexdigest(), [], [_strip_tex_comment(ln) for ln in raw_bytes.decode("utf-8", errors="strict").splitlines()]
+    stop, offs, notes = lambda ln: not ln.strip() or bool(_TEX_STOP_RE.search(ln)) or ln.rstrip().endswith(r"\\"), [0], table_multiplicity_notes(stripped_lines)
+    for ln in stripped_lines: offs.append(offs[-1] + len(ln) + 1)
+    def _ctx(idx: int, target: str, s: int, e: int, abs_s: int) -> str:
+        base = _stat_clause_ctx(stripped_lines, idx, target, s, e, stop_fn=stop, cut_re=_TEX_CUT_RE)
+        note = next((nt for ns, ne, nt in notes if ns <= abs_s <= ne and not _UNADJ_STAT_RE.search(base)), "")
+        return f"{base} {note}" if note else base
     for idx, stripped in enumerate(stripped_lines):
         line_no, matched_starts = idx + 1, set()
         for m in _STAT_RE.finditer(stripped):
             matched_starts.add(m.start()); loc = _tex_loc(rel_path, raw_bytes, file_sha, line_no, m.start(), m.end(), m.group(0), f"{rel_path}:L{line_no}:stat")
-            if atom := _eval_stat_match(rel_path, line_no, m.start(), loc, m, _stat_clause_ctx(stripped_lines, idx, stripped, m.start(), m.end(), stop_fn=stop, cut_re=_TEX_CUT_RE), counts): atoms.append(atom)
+            if atom := _eval_stat_match(rel_path, line_no, m.start(), loc, m, _ctx(idx, stripped, m.start(), m.end(), offs[idx] + m.start()), counts): atoms.append(atom)
         if idx + 1 < len(stripped_lines) and not stripped.rstrip().endswith(r"\\") and any(tm.start() not in matched_starts for tm in _TEX_STAT_WRAP_RE.finditer(stripped)) and (nxt := stripped_lines[idx + 1].strip()) and not nxt.startswith(_TEX_BLK_PFX):
             joined = f"{stripped} {nxt}"
             for m in _STAT_RE.finditer(joined):
                 if m.start() < len(stripped) < m.end() and m.start() not in matched_starts and (tok := stripped[m.start():len(stripped)]):
                     loc = _tex_loc(rel_path, raw_bytes, file_sha, line_no, m.start(), len(stripped), tok, f"{rel_path}:L{line_no}:stat")
-                    if atom := _eval_stat_match(rel_path, line_no, m.start(), loc, m, _stat_clause_ctx(stripped_lines, idx, joined, m.start(), m.end(), stop_fn=stop, cut_re=_TEX_CUT_RE), counts): atoms.append(atom)
+                    if atom := _eval_stat_match(rel_path, line_no, m.start(), loc, m, _ctx(idx, joined, m.start(), m.end(), offs[idx] + m.start()), counts): atoms.append(atom)
     return atoms, []
 def scan_table_and_stats(artifacts: Mapping[str, bytes], counts: dict[str, int] | None = None) -> tuple[list[EvidenceAtom], list[FormalObligation]]:
     atoms, obs = [], []

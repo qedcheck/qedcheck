@@ -24,13 +24,31 @@ _EXCL_RE = re.compile(
     r"pass@\d+|hit@\d+|±|\\pm",
     re.I,
 )
-_TBL_EXCL_RE = re.compile(r"\b(?:rate|share|proportion|distribution|composition)\b|%\s+of\s+total", re.I)
+_TBL_EXCL_RE = re.compile(r"\b(?:rate|share|proportion|distribution|composition|yield|survival|purity|utilization|porosity|inflation|wt)\b|%\s+of\s+total", re.I)
+_PROSE_LEVEL_EXCL_RE = re.compile(
+    r"(?:\bwt\s*(?:\\?%|(?:was|is|of)\b)|\bporosity\s*(?:was|is|of|=|:)|"
+    r"\binflation\s*(?:rate\s+)?(?:was|is|of|=|:)|"
+    r"\b(?:gpu|cpu|memory|disk|resource\s+)?utilization\s*(?:was|is|of|=|:|averaged|reached)|"
+    r"\bkm\s+share\b|\bkaplan[\s-]*meier\b|"
+    r"\bpurity\s*(?:was|is|of|=|:)|\byield\s*(?:was|is|of|=|:))",
+    re.I,
+)
+_SAMPLE_WORD = r"(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b"
+_OF_N_PAT = rf"\bof\s+(?P<n2>\d{{1,4}}){_INT_N_END}\s+{_SAMPLE_WORD}"
+_OF_N_AFTER_RE = re.compile(rf"^\s*\\?%\s*(?:[\$}}]\s*){{0,2}}\(?\s*{_OF_N_PAT}")
+_FRAC_BEFORE_RE = re.compile(
+    rf"(?<![\w.,/])(?P<num>\d{{1,4}})\s*(?P<sep>/|\s+of\s+)\s*(?P<den>\d{{1,4}}){_INT_N_END}"
+    rf"(?P<sw>\s+{_SAMPLE_WORD})?\s*(?:\$|\}})?\s*\(?\s*\$?\s*$",
+    re.I,
+)
+_FRAC_DATE_PFX_RE = re.compile(r"\b(?:on|dated|date|by)\s*$", re.I)
+_FRAC_QUAL_PFX_RE = re.compile(r"\b(?:ratio|scale|allocation|odds|dose|factor)(?:\s+(?:of|is)\s*|\s*[:=]\s*)?\s*\$?\s*$", re.I)
 _PLAIN_PCT_RE = re.compile(r"^\+?\d+(?:\.\d+)?$")
 _VS_RE = re.compile(r"\b(?:vs\.?|versus)\b", re.I)
 _THRESH_PFX_RE = re.compile(r"(?:\b(?:exceeds?|exceeding|below|above|under|over|at\s+least|at\s+most|span|spans?|spanning)\b|[<>]=?|\\(?:ge|le|geq|leq|geqslant|leqslant))\s*(?:\\textbf\{|\$)?\s*$", re.I)
 _EXPLICIT_FRAC_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*\(\s*(?:\\texttt\s*\{\s*|\$)?\d+\s*/\s*\d+")
 _RANGE_AFTER_RE = re.compile(r"^\s*\}?\s*\$?\s*(?:--|[\u2013\u2014]|\bto\b)\s*(?:\$|\d)")
-_N_PAT = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{{1,4}}){_INT_N_END}|\bof\s+(?P<n2>\d{{1,4}}){_INT_N_END}\s+(?:patients|participants|subjects|samples|cases|individuals|respondents|trials|enrolled)\b)"
+_N_PAT = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*=\s*(?P<n>\d{{1,4}}){_INT_N_END}|{_OF_N_PAT})"
 _PCT_PAT = r"(?<!\[)(?P<pct>\d{1,2}\.\d{1,4})\s*(?:\\?%)"
 _MID_NP = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:\[\]\n]){0,48}?)"
 _MID_PN = r"(?P<mid>(?:(?!(?<![Aa]vg)\.\s)[^;:,.\[\]\n]){0,32}?)"
@@ -137,6 +155,41 @@ def _is_column_share(rows: tuple[tuple[Any, ...], ...], nj: int, pj: int) -> boo
     return matches >= 2
 
 
+def _frac_valid(fm: re.Match[str], before_seg: str) -> bool:
+    num_s, den_s = fm.group("num"), fm.group("den")
+    num, den = int(num_s), int(den_s)
+    if num > den or den <= 0:
+        return False
+    # Unlabelled slash fractions must not be academic years, zero-padded dates, or ratios.
+    if fm.group("sep").strip() == "/" and not fm.group("sw"):
+        if 1900 <= num < 2100 and (den == num + 1 or den == (num % 100) + 1):
+            return False
+        if (num == 24 and den == 7) or re.fullmatch(r"0\d+", num_s):
+            return False
+        pfx = before_seg[:fm.start()]
+        if _FRAC_DATE_PFX_RE.search(pfx) or _FRAC_QUAL_PFX_RE.search(pfx):
+            return False
+    return True
+
+
+def _resolve_denominator(text: str, match: re.Match[str]) -> tuple[int, int, bool]:
+    # Prefer an explicit local subgroup denominator; otherwise fall back to the matched outer N.
+    a0 = match.end("pct")
+    am = _OF_N_AFTER_RE.match(text[a0:a0 + 64])
+    if am is not None:
+        s, e = a0 + am.start("n2"), a0 + am.end("n2")
+        return s, e, True
+    b0 = max(0, match.start("pct") - 48)
+    bseg = text[b0:match.start("pct")]
+    fms = list(_FRAC_BEFORE_RE.finditer(bseg))
+    if fms:
+        fm = fms[-1]
+        if _frac_valid(fm, bseg):
+            return b0 + fm.start("den"), b0 + fm.end("den"), True
+    ng = "n" if match.group("n") is not None else "n2"
+    return match.start(ng), match.end(ng), False
+
+
 def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[EvidenceAtom]:
     """Scan .tex, .csv, and .txt/.pdf_pages.txt for percentage/sample-size rate-GRIM incompatibilities."""
     low = rel_path.casefold()
@@ -183,35 +236,37 @@ def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[Evid
             text = _strip_tex_comment(raw_line) if is_tex else raw_line
             for pat in _RATE_PROSE_RES:
                 for m in pat.finditer(text):
-                    # Bound exclusion check to the enclosing sentence/clause and reject CI brackets or subgroup shares
+                    # Resolve local subgroup denominator first; weak level phrases apply only to outer-N matches.
+                    ds, de, is_local = _resolve_denominator(text, m)
+                    # Bound exclusion check to enclosing clause and reject relative-change/estimator terms.
                     pre_seg = re.split(r"[.;\n]", text[:m.start()])[-1][-64:]
                     post_seg = re.split(r"[.;\n]", text[m.end():])[0][:28]
-                    if _EXCL_RE.search(pre_seg + " " + m.group(0) + " " + post_seg):
+                    local_ctx = pre_seg + " " + m.group(0) + " " + post_seg
+                    if _EXCL_RE.search(local_ctx) or (not is_local and _PROSE_LEVEL_EXCL_RE.search(local_ctx)):
                         continue
-                    # Reject bracketed CI endpoints like [20.0%, 68.4%]
+                    # Reject bracketed CI endpoints like [20.0%, 68.4%].
                     before_pct = text[max(0, m.start("pct") - 24):m.start("pct")]
                     if "[" in before_pct and "]" not in before_pct.split("[")[-1]:
                         continue
-                    # Reject competing sample-size assignment, cross-parenthetical jump, or multi-arm 'vs.' contrast
-                    if re.search(r"(?<![A-Za-z0-9_\\])[Nn]\s*=", m.group("mid")) or re.search(r"\).*?\(", m.group("mid")):
+                    # For outer N, reject competing N= assignments, parenthetical jumps, and multi-arm vs. contrasts.
+                    if not is_local and (re.search(r"(?<![A-Za-z0-9_\\])[Nn]\s*=", m.group("mid")) or re.search(r"\).*?\(", m.group("mid"))):
                         continue
-                    if _VS_RE.search(m.group("mid")) or _VS_RE.search(text[max(0, m.start("pct") - 16):m.start("pct")]):
+                    if not is_local and (_VS_RE.search(m.group("mid")) or _VS_RE.search(text[max(0, m.start("pct") - 16):m.start("pct")])):
                         continue
-                    # Reject explicit percentage ranges (e.g. 14.5%--43.5%), explicit (k/M) denominators, or comparison cutoffs
+                    # Reject explicit percentage ranges, trailing (k/M), and comparison cutoffs.
                     pct_after = text[m.end("pct"):m.end("pct") + 32].lstrip().lstrip("\\").lstrip("%")
                     if _RANGE_AFTER_RE.match(pct_after) or _EXPLICIT_FRAC_AFTER_RE.match(pct_after):
                         continue
                     if _THRESH_PFX_RE.search(text[max(0, m.start("pct") - 36):m.start("pct")]):
                         continue
-                    # Reject subgroup-share parentheticals like ($n=246$, 17.6\%) where n is the numerator of a larger total
+                    # Reject subgroup-share parentheticals like ($n=246$, 17.6\%) where n is a numerator.
                     if m.start() > 0 and text[m.start() - 1] == "(" and m.end() < len(text) and text[m.end()] == ")":
                         if _SUBGROUP_SHARE_RE.fullmatch(text[m.start() - 1:m.end() + 1]):
                             continue
-                    ng = "n" if m.group("n") is not None else "n2"
-                    ntok, ptok = m.group(ng), m.group("pct")
+                    ntok, ptok = text[ds:de], m.group("pct")
                     if not (witness := check_rate_grim(int(ntok), ptok)):
                         continue
-                    loc_n = _line_loc(rel_path, raw_bytes, file_sha, ext_id, line_no, m.start(ng), m.end(ng), ntok, f"{rel_path}:L{line_no}:rgrim_n")
+                    loc_n = _line_loc(rel_path, raw_bytes, file_sha, ext_id, line_no, ds, de, ntok, f"{rel_path}:L{line_no}:rgrim_n")
                     loc_p = _line_loc(rel_path, raw_bytes, file_sha, ext_id, line_no, m.start("pct"), m.end("pct"), ptok, f"{rel_path}:L{line_no}:rgrim_p")
                     key = (loc_n.coord, loc_p.coord)
                     if key not in seen:

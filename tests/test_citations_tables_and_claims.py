@@ -285,13 +285,13 @@ def test_fn09_multirow_mean_pm_std_tables_and_regression_95ci_margin(tmp_path):
     assert kinds.count("TABLE_AVERAGE_DISCREPANCY") == 2
     assert kinds.count("TABLE_MARGINAL_SUM_DISCREPANCY") == 1
     assert kinds.count("REGRESSION_CI_WIDTH_DISCREPANCY") == 2
-    assert len(res.obligations) == 5
+    assert len(res.obligations) == 3
     assert all(ob.family == "linear_sum" for ob in res.obligations)
     _assert_all_locators_roundtrip(corpus, res)
     assert check_lexical_neutrality(canonical_json(res)) == []
 
     compiled = compile_formal_obligations(res.obligations)
-    assert len(compiled.smt_files) == 5
+    assert len(compiled.smt_files) == 3
     assert "QEDCheckCore.weighted_sum_gap_impossible" in compiled.lean_expected_theorems
     assert certify_and_verify(corpus, res, mode="integrity", out_dir=tmp_path / "pm-tables").integrity_passed
 

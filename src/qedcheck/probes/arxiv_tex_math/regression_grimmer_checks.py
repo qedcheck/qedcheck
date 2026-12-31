@@ -8,9 +8,8 @@ from typing import Any, Mapping
 from ...core.extractors import extract_token
 from ...core.obligations import compute_decimal_scale
 from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, SourceLocator
-from .table_stats_checks import (
-    _FLOAT_END, _GRIM_M_HDR_RE, _GRIM_N_HDR_RE, _GRIM_UNIT_RE, _INT_N_END, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment, _tex_loc,
-)
+from ...stats_context import ci_normal_z_declared, is_continuous_grim_header, is_continuous_grim_prose, is_non_arithmetic_mean, scalar_null_beta
+from .table_stats_checks import (_FLOAT_END, _GRIM_M_HDR_RE, _GRIM_N_HDR_RE, _GRIM_UNIT_RE, _INT_N_END, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment, _tex_loc)
 
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _CI_NUM_END = r"(?![0-9eE]|\.\d|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])))"
@@ -45,9 +44,7 @@ _BAD_EST_PFX_RE = re.compile(r"(?:[=<>≤≥]|\\(?:le|leq|ge|geq)|\b(?:p|t|z|F|N
 
 def _half_ulp(tok: str) -> Fraction:
     s = tok.strip()
-    if "e" in s or "E" in s:
-        mant, exp_s = re.split(r"[eE]", s, maxsplit=1)
-        return Fraction(1, 2) * (Fraction(10) ** (int(exp_s) - _dec_places(mant)))
+    if "e" in s or "E" in s: mant, exp_s = re.split(r"[eE]", s, maxsplit=1); return Fraction(1, 2) * (Fraction(10) ** (int(exp_s) - _dec_places(mant)))
     return Fraction(1, 2 * 10 ** _dec_places(s))
 def _is_terminating(vals: list[Any]) -> bool:
     try: compute_decimal_scale(vals); return True
@@ -102,11 +99,11 @@ def scan_grimmer_inconsistencies(rel_path: str, raw_bytes: bytes) -> tuple[list[
     if not low.endswith((".tex", ".csv", ".txt")): return [], []
     atoms: list[EvidenceAtom] = []
     seen: set[tuple[str, str, str]] = set()
-    ok_hdr = lambda h: not _GRIM_UNIT_RE.search(h.text) and not h.had_dollar and not h.had_pct
+    ok_hdr = lambda h: not is_continuous_grim_header(h.text) and not h.had_dollar and not h.had_pct
     for tbl in _parse_tables(rel_path, raw_bytes):
         n_cols = [j for j, h in enumerate(tbl.headers) if _GRIM_N_HDR_RE.fullmatch(h.text) and ok_hdr(h)]
-        m_cols = [j for j, h in enumerate(tbl.headers) if _GRIM_M_HDR_RE.fullmatch(h.text) and ok_hdr(h)]
-        sd_cols = [j for j, h in enumerate(tbl.headers) if _SD_HDR_RE.fullmatch(h.text) and ok_hdr(h)]
+        m_cols = [j for j, h in enumerate(tbl.headers) if _GRIM_M_HDR_RE.fullmatch(h.text) and ok_hdr(h) and not is_non_arithmetic_mean(h.text)]
+        sd_cols = [j for j, h in enumerate(tbl.headers) if _SD_HDR_RE.fullmatch(h.text) and ok_hdr(h) and not is_non_arithmetic_mean(h.text)]
         if not n_cols or not (pairs := _pair_m_sd(m_cols, sd_cols, nj := n_cols[0])): continue
         for row in tbl.rows:
             if nj >= len(row) or not (cn := row[nj]).raw_token or not cn.locator or cn.had_pct or cn.had_dollar or not cn.raw_token.strip().isdigit(): continue
@@ -124,7 +121,7 @@ def scan_grimmer_inconsistencies(rel_path: str, raw_bytes: bytes) -> tuple[list[
                 for m in pat.finditer(text):
                     tail = re.split(r"[.;\n]|\band\b", text[m.end():m.end() + 20], maxsplit=1)[0]
                     pfx = re.split(r"[.;\n]", text[:m.start()], maxsplit=1)[-1][-24:]
-                    if _GRIM_UNIT_RE.search(m.group(0)) or _GRIM_UNIT_RE.search(tail) or _UNIT_PFX_RE.search(pfx): continue
+                    if _GRIM_UNIT_RE.search(m.group(0)) or _GRIM_UNIT_RE.search(tail) or _UNIT_PFX_RE.search(pfx) or is_continuous_grim_prose(text, m.start(), m.end(), m.end("m"), m.end("sd")) or is_non_arithmetic_mean(text[max(0, m.start("m") - 24):m.end("m")]): continue
                     ng = "n" if m.group("n") is not None else "n2"
                     ntok, mtok, sdtok = m.group(ng), m.group("m"), m.group("sd")
                     if not ntok.isdigit() or is_grimmer_possible(int(ntok), mtok, sdtok): continue
@@ -133,6 +130,14 @@ def scan_grimmer_inconsistencies(rel_path: str, raw_bytes: bytes) -> tuple[list[
                         _span_loc(rel_path, raw_bytes, file_sha, line_no, m.start("m"), m.end("m"), mtok, f"{rel_path}:L{line_no}:grimmer_m"),
                         _span_loc(rel_path, raw_bytes, file_sha, line_no, m.start("sd"), m.end("sd"), sdtok, f"{rel_path}:L{line_no}:grimmer_sd"), seen, atoms)
     return atoms, []
+
+def _table_null_beta(tbl: Any) -> Fraction | None:
+    texts = [tbl.caption, *(h.text for h in tbl.headers)]
+    for row in tbl.rows:
+        if row and scalar_null_beta(row[0].text) is not None and all(c.val is None and not re.search(r"\d", c.text) for c in row[1:]):
+            texts.append(row[0].text)
+    vals = {v for v in (scalar_null_beta(t) for t in texts) if v is not None}
+    return next(iter(vals)) if len(vals) == 1 else None
 
 def _pair_reg_triples(est_cols: list[int], se_cols: list[int], t_cols: list[int]) -> list[tuple[int, int, int]]:
     if not (est_cols and se_cols and t_cols): return []
@@ -144,12 +149,7 @@ def _pair_reg_triples(est_cols: list[int], se_cols: list[int], t_cols: list[int]
         if len(sc) == 1 and len(tc) == 1 and len({ej, sc[0], tc[0]}) == 3: out.append((ej, sc[0], tc[0]))
     return out
 
-def _emit_ci_checks(
-    rel_path: str, coord_key: str, lo_tok: str, lo_val: Fraction, loc_lo: SourceLocator | None,
-    hi_tok: str, hi_val: Fraction, loc_hi: SourceLocator | None,
-    est_info: tuple[str, Fraction, SourceLocator | None] | None, se_info: tuple[str, Fraction, SourceLocator | None] | None,
-    *, is_95: bool, is_ratio: bool, atoms: list[EvidenceAtom], obs: list[FormalObligation],
-) -> None:
+def _emit_ci_checks( rel_path: str, coord_key: str, lo_tok: str, lo_val: Fraction, loc_lo: SourceLocator | None, hi_tok: str, hi_val: Fraction, loc_hi: SourceLocator | None, est_info: tuple[str, Fraction, SourceLocator | None] | None, se_info: tuple[str, Fraction, SourceLocator | None] | None, *, is_95: bool, is_ratio: bool, atoms: list[EvidenceAtom], obs: list[FormalObligation], ) -> None:
     h_lo, h_hi = _half_ulp(lo_tok), _half_ulp(hi_tok)
     eps_inv = h_lo + h_hi
     if lo_val - eps_inv > hi_val + eps_inv:
@@ -182,11 +182,7 @@ def _emit_ci_checks(
                 metrics={"se": se_tok.strip(), "ci_lower": lo_tok.strip(), "ci_upper": hi_tok.strip(), "half_width": str(hw), "min_expected_hw": str(min_hw)},
                 basis="fact", payload={"claim_id": aid, "rel_path": rel_path}))
 
-def _locate_brk_tokens(
-    rel_path: str, raw_bytes: bytes, file_sha: str, lines: list[str], is_tex: bool,
-    row_cells: tuple[Any, ...], row_idx: int, total_csv_rows: int,
-    lo_tok: str, hi_tok: str, est_tok: str | None, line_cursor: list[int],
-) -> tuple[SourceLocator | None, SourceLocator | None, SourceLocator | None, int | None]:
+def _locate_brk_tokens( rel_path: str, raw_bytes: bytes, file_sha: str, lines: list[str], is_tex: bool, row_cells: tuple[Any, ...], row_idx: int, total_csv_rows: int, lo_tok: str, hi_tok: str, est_tok: str | None, line_cursor: list[int], ) -> tuple[SourceLocator | None, SourceLocator | None, SourceLocator | None, int | None]:
     brk_pat = re.compile(rf"[\[(]\s*(?:\\[,;! ]|\$)*\s*(?P<lo>{re.escape(lo_tok)})\s*(?:\$|\\[,;! ])*\s*(?:,|;|--|to|\u2013)\s*(?:\\[,;! ]|\$)*\s*(?P<hi>{re.escape(hi_tok)})\s*(?:\$|\\[,;! ])*\s*[\])]")
     if not is_tex:
         if len(lines) != total_csv_rows or not (0 <= row_idx < len(lines)) or len(ms := list(brk_pat.finditer(lines[row_idx]))) != 1:
@@ -204,11 +200,7 @@ def _locate_brk_tokens(
             return loc_lo, loc_hi, loc_est, ln
     return None, None, None, None
 
-def _locate_pm_tokens(
-    rel_path: str, raw_bytes: bytes, file_sha: str, lines: list[str], is_tex: bool,
-    row_cells: tuple[Any, ...], row_idx: int, total_csv_rows: int,
-    cell_loc: SourceLocator | None, est_tok: str, margin_tok: str, line_cursor: list[int],
-) -> tuple[SourceLocator | None, SourceLocator | None, int | None]:
+def _locate_pm_tokens( rel_path: str, raw_bytes: bytes, file_sha: str, lines: list[str], is_tex: bool, row_cells: tuple[Any, ...], row_idx: int, total_csv_rows: int, cell_loc: SourceLocator | None, est_tok: str, margin_tok: str, line_cursor: list[int], ) -> tuple[SourceLocator | None, SourceLocator | None, int | None]:
     pm_pat = re.compile(rf"(?P<est>{re.escape(est_tok)})(?:\s*\}})?(?:\s*\^\{{\*+\}}|\*+)?\s*(?:\\?%\s*)?(?:\$?\s*(?:\\pm|\u00b1)\s*\$?)\s*(?P<margin>{re.escape(margin_tok)})")
     if not is_tex:
         if len(lines) != total_csv_rows or not (0 <= row_idx < len(lines)) or len(ms := list(pm_pat.finditer(lines[row_idx]))) != 1:
@@ -226,8 +218,7 @@ def _locate_pm_tokens(
     return None, None, None
 
 def _prose_unit(text: str, start: int, end: int) -> tuple[bool, bool]:
-    bef, aft = text[max(0, start - 3):start], text[end:min(len(text), end + 3)]
-    return ("%" in aft or r"\%" in aft), ("$" in bef and not bef.endswith("$ ")) or r"\$" in bef
+    bef, aft = text[max(0, start - 3):start], text[end:min(len(text), end + 3)]; return ("%" in aft or r"\%" in aft), ("$" in bef and not bef.endswith("$ ")) or r"\$" in bef
 
 def scan_regression_consistency(rel_path: str, raw_bytes: bytes) -> tuple[list[EvidenceAtom], list[FormalObligation]]:
     """Scan .tex/.csv tables and .tex/.txt prose for regression t-stat and confidence-interval inconsistencies."""
@@ -240,6 +231,7 @@ def scan_regression_consistency(rel_path: str, raw_bytes: bytes) -> tuple[list[E
     total_csv_rows = sum(1 for r in csv.reader(StringIO(raw_bytes.decode("utf-8", errors="strict"))) if any(c.strip() for c in r)) if low.endswith(".csv") else 0
     for t_idx, tbl in enumerate(_parse_tables(rel_path, raw_bytes)):
         hdrs = tbl.headers
+        beta0 = _table_null_beta(tbl)
         ratio_cols = [j for j, h in enumerate(hdrs) if _RATIO_HDR_RE.search(h.text) and not _CI_TXT_RE.search(h.text)]
         has_ratio_tbl = bool(ratio_cols) or any(_RATIO_HDR_RE.search(h.text) for h in hdrs)
         est_cols = [j for j, h in enumerate(hdrs) if _EST_HDR_RE.fullmatch(h.text) and not _RATIO_HDR_RE.search(h.text) and not h.had_dollar]
@@ -260,17 +252,21 @@ def scan_regression_consistency(rel_path: str, raw_bytes: bytes) -> tuple[list[E
                 if any(c.val is None or not c.raw_token or not c.locator or c.had_pct or c.had_dollar for c in (cb, cse, ct)) or hdrs[ej].had_pct or hdrs[sj].had_pct: continue
                 bv, sev, tv = cb.val, cse.val, ct.val
                 assert bv is not None and sev is not None and tv is not None
+                b0_val = beta0 if beta0 is not None else Fraction(0)
                 hb, hse, ht = _half_ulp(cb.raw_token), _half_ulp(cse.raw_token), _half_ulp(ct.raw_token)
                 prods = [a * c for a in (tv - ht, tv + ht) for c in (max(Fraction(0), sev - hse), sev + hse)]
-                if (bv + hb < min(prods) or bv - hb > max(prods)) and sev > 0 and abs(bv - tv * sev) > max(Fraction(1, 100) * max(abs(bv), abs(tv * sev)), Fraction(0)):
+                d_lo, d_hi, resid = bv - hb - b0_val, bv + hb - b0_val, abs((bv - b0_val) - tv * sev)
+                scale = max(abs(bv - b0_val), abs(tv * sev))
+                if (d_hi < min(prods) or d_lo > max(prods)) and sev > 0 and resid > max(Fraction(1, 100) * scale, Fraction(0)):
                     eps_lin = hb + abs(tv) * hse + sev * ht + ht * hse
                     aid = "regt-" + _atom_hash(rel_path, cb.locator.coord, cse.locator.coord, ct.locator.coord)
+                    extra_m = {"null_beta0": str(b0_val)} if b0_val != 0 else {}
                     atoms.append(EvidenceAtom(aid, "REGRESSION_T_STAT_DISCREPANCY", _T5, (cb.locator, cse.locator), (ct.locator,),
-                        metrics={"beta": cb.raw_token.strip(), "se": cse.raw_token.strip(), "t": ct.raw_token.strip(), "eps_lin": str(eps_lin)},
+                        metrics={"beta": cb.raw_token.strip(), "se": cse.raw_token.strip(), "t": ct.raw_token.strip(), "eps_lin": str(eps_lin), **extra_m},
                         basis="fact", payload={"claim_id": aid, "rel_path": rel_path}))
-                    if abs(bv - tv * sev) > eps_lin and _is_terminating([cb.raw_token, cse.raw_token, str(eps_lin), "1", str(-tv), "0"]):
-                        obs.append(FormalObligation(aid + ":linear_sum", "linear_sum", f"{rel_path}:{cb.locator.coord}:reg_t", (cb.locator, cse.locator), (), (cb.raw_token, cse.raw_token), (), eps_str=str(eps_lin), bounds={"coeffs": ["1", str(-tv)], "const_target": "0"}, claim_id=aid))
-            def _pick_est_se(ci_col: int) -> tuple[tuple[str, Fraction, SourceLocator | None] | None, tuple[str, Fraction, SourceLocator | None] | None, bool]:
+                    if abs((bv - b0_val) - tv * sev) > eps_lin and _is_terminating([cb.raw_token, cse.raw_token, str(eps_lin), "1", str(-tv), str(b0_val)]):
+                        obs.append(FormalObligation(aid + ":linear_sum", "linear_sum", f"{rel_path}:{cb.locator.coord}:reg_t", (cb.locator, cse.locator), (), (cb.raw_token, cse.raw_token), (), eps_str=str(eps_lin), bounds={"coeffs": ["1", str(-tv)], "const_target": str(b0_val)}, claim_id=aid))
+            def _pick_est_se(ci_col: int) -> tuple[Any, Any, bool]:
                 pj = ([p for p in pt_cols if p < ci_col] or pt_cols)[-1] if pt_cols else None
                 est_i = (row[pj].raw_token, row[pj].val, row[pj].locator) if pj is not None and pj < len(row) and row[pj].val is not None and row[pj].raw_token and not row[pj].had_pct and not row[pj].had_dollar else None
                 s_cands = [s for s in se_cols if pj is None or s > pj] or se_cols
@@ -304,14 +300,24 @@ def scan_regression_consistency(rel_path: str, raw_bytes: bytes) -> tuple[list[E
                 if found_ln is not None: matched_ln = found_ln
                 if not is_rat and is_95 and se_i is not None:
                     se_tok, se_val, loc_se = se_i
-                    m_val, eps_m = Fraction(margin_tok), _half_ulp(margin_tok) + Fraction("1.96") * _half_ulp(se_tok)
-                    if se_val > 0 and abs(m_val - Fraction("1.96") * se_val) > eps_m:
-                        aid = "regciw-" + _atom_hash(rel_path, f"t{t_idx}r{r_idx}c{cj}", margin_tok, se_tok)
-                        atoms.append(EvidenceAtom(aid, "REGRESSION_CI_WIDTH_DISCREPANCY", _T5, (loc_m,) if loc_m else (), (loc_se,) if loc_se else (),
-                            metrics={"margin": margin_tok, "se": se_tok.strip(), "expected_margin": str(Fraction("1.96") * se_val), "eps": str(eps_m)},
-                            basis="fact", payload={"claim_id": aid, "family": "linear_sum", "rel_path": rel_path}))
-                        if loc_m and loc_se and _is_terminating([margin_tok, se_tok, str(eps_m), "1", "1.96"]):
-                            obs.append(FormalObligation(aid + ":linear_sum", "linear_sum", f"{rel_path}:t{t_idx}r{r_idx}c{cj}:reg_ci_pm", (loc_m,), (loc_se,), (margin_tok,), (se_tok,), eps_str=str(eps_m), bounds={"coeffs": ["1"], "target_coeff": "1.96"}, claim_id=aid))
+                    m_val, hm, hse = Fraction(margin_tok), _half_ulp(margin_tok), _half_ulp(se_tok)
+                    z_decl = ci_normal_z_declared(hdrs[cj].text if cj < len(hdrs) else "", tbl.caption)
+                    if z_decl:
+                        eps_m = hm + Fraction("1.96") * hse
+                        if se_val > 0 and abs(m_val - Fraction("1.96") * se_val) > eps_m:
+                            aid = "regciw-" + _atom_hash(rel_path, f"t{t_idx}r{r_idx}c{cj}", margin_tok, se_tok)
+                            atoms.append(EvidenceAtom(aid, "REGRESSION_CI_WIDTH_DISCREPANCY", _T5, (loc_m,) if loc_m else (), (loc_se,) if loc_se else (),
+                                metrics={"margin": margin_tok, "se": se_tok.strip(), "expected_margin": str(Fraction("1.96") * se_val), "eps": str(eps_m)},
+                                basis="fact", payload={"claim_id": aid, "family": "linear_sum", "rel_path": rel_path}))
+                            if loc_m and loc_se and _is_terminating([margin_tok, se_tok, str(eps_m), "1", "1.96"]):
+                                obs.append(FormalObligation(aid + ":linear_sum", "linear_sum", f"{rel_path}:t{t_idx}r{r_idx}c{cj}:reg_ci_pm", (loc_m,), (loc_se,), (margin_tok,), (se_tok,), eps_str=str(eps_m), bounds={"coeffs": ["1"], "target_coeff": "1.96"}, claim_id=aid))
+                    else:
+                        min_m = Fraction("1.80") * max(Fraction(0), se_val - hse)
+                        if se_val > 0 and m_val + hm < min_m:
+                            aid = "regciw-" + _atom_hash(rel_path, f"t{t_idx}r{r_idx}c{cj}", margin_tok, se_tok)
+                            atoms.append(EvidenceAtom(aid, "REGRESSION_CI_WIDTH_DISCREPANCY", _T5, (loc_m,) if loc_m else (), (loc_se,) if loc_se else (),
+                                metrics={"margin": margin_tok, "se": se_tok.strip(), "min_expected_margin": str(min_m)},
+                                basis="fact", payload={"claim_id": aid, "rel_path": rel_path}))
             if matched_ln is not None: line_cursor[0] = matched_ln + 1
     if low.endswith((".tex", ".txt")):
         seen_ci: set[tuple[str, str]] = set()
