@@ -4,15 +4,15 @@ from collections.abc import Mapping, Sequence
 import math, re
 from typing import Any
 
+from ...vector_panels import extract_vector_panels
+
 _SIM_RE = re.compile(r"simul|monte\s+carlo|empirical|\bmc\b", re.I)
 _ANAL_RE = re.compile(r"analyt|theor|exact|closed-form|asymptot|bound", re.I)
 _ALPHA_WORD_RE = re.compile(r"[A-Za-z]{2,}")
 _CURVE_POINT_CAP, _MAX_CHAIN_PROBES = 2000, 2_000_000
 
-
 def _r3(val: Any) -> float:
     return 0.0 if (v := round(float(val), 3)) == 0.0 else v
-
 
 def _rgb_tuple(color: Any) -> tuple[float, float, float] | None:
     if color is None or isinstance(color, bool):
@@ -34,14 +34,11 @@ def _rgb_tuple(color: Any) -> tuple[float, float, float] | None:
         return None
     return tuple(max(0.0, min(1.0, v)) for v in vals) if all(math.isfinite(v) for v in vals) else None  # type: ignore[return-value]
 
-
 def _fmt_color(rgb: tuple[float, float, float]) -> str:
     return f"{_r3(rgb[0]):.3f},{_r3(rgb[1]):.3f},{_r3(rgb[2]):.3f}"
 
-
 def _is_white(rgb: tuple[float, float, float] | None) -> bool:
     return rgb is not None and all(c >= 0.98 for c in rgb)
-
 
 def _pick_color(obj: Mapping[str, Any]) -> str:
     stroke, fill = bool(obj.get("stroke", True)), bool(obj.get("fill", False))
@@ -50,13 +47,11 @@ def _pick_color(obj: Mapping[str, Any]) -> str:
         return _fmt_color(sc)
     return _fmt_color(nsc) if (fill and nsc is not None) else (_fmt_color(sc) if sc is not None else (_fmt_color(nsc) if nsc is not None else "0.000,0.000,0.000"))
 
-
 def _downsample_pts(pts: Sequence[Sequence[float]], cap: int = _CURVE_POINT_CAP) -> list[list[float]]:
     if len(pts) <= cap:
         return [[_r3(p[0]), _r3(p[1])] for p in pts]
     step = (len(pts) - 1) / (cap - 1)
     return [[_r3(pts[i][0]), _r3(pts[i][1])] for i in [round(k * step) for k in range(cap - 1)] + [len(pts) - 1]]
-
 
 def _box_metrics(obj: Mapping[str, Any]) -> tuple[float, float, float, float, float, float] | None:
     pts = obj.get("pts") or ()
@@ -70,15 +65,12 @@ def _box_metrics(obj: Mapping[str, Any]) -> tuple[float, float, float, float, fl
     w, h = abs(float(obj.get("width", x1 - x0))), abs(float(obj.get("height", bottom - top)))
     return (x0, x1, top, bottom, w, h) if all(math.isfinite(v) for v in (x0, x1, top, bottom, w, h)) else None
 
-
 def _is_thin_axis_rule_curve(cv: Mapping[str, Any]) -> bool:
     bm = _box_metrics(cv)
     return bm is not None and min(bm[4], bm[5]) <= 3.0 and max(bm[4], bm[5]) >= 10.0 and (len(cv.get("pts") or ()) <= 6 or (bool(cv.get("fill")) and not cv.get("stroke", True)))
 
-
 def _is_closed_axis_box(chain: Sequence[tuple[float, float]]) -> bool:
     return len(chain) == 5 and math.hypot(chain[0][0] - chain[-1][0], chain[0][1] - chain[-1][1]) <= 0.15 and all(min(abs(b[0] - a[0]), abs(b[1] - a[1])) <= 0.15 for a, b in zip(chain, chain[1:]))
-
 
 def _chain_lines_checked(lines_by_color: Mapping[str, list[tuple[tuple[float, float], tuple[float, float]]]]) -> tuple[list[dict[str, Any]], bool]:
     curves, probes = [], 0
@@ -268,7 +260,17 @@ def extract_vector_page(page: Any, p_idx: int, page_text: str, *, dense: bool = 
     markers = _drop_legend_markers(page, markers, pw, ph)
     curves.sort(key=lambda c: (c["color"], c["points"]))
     markers.sort(key=lambda m: (m["color"], m["kind"], m["x"], m["y"], m["size"]))
-    return {"page": p_idx, "width": _r3(pw), "height": _r3(ph), "has_sim_vs_anal_labels": has_lbl, "curves": curves, "markers": markers}
+    out = {"page": p_idx, "width": _r3(pw), "height": _r3(ph), "has_sim_vs_anal_labels": has_lbl, "curves": curves, "markers": markers}
+    panels, c_pids, m_pids = extract_vector_panels(page, curves, markers, pw, ph, _SIM_RE, _ANAL_RE)
+    if panels:
+        for c, pid in zip(curves, c_pids):
+            if pid is not None:
+                c["panel_id"] = pid
+        for m, pid in zip(markers, m_pids):
+            if pid is not None:
+                m["panel_id"] = pid
+        out["panels"] = panels
+    return out
 
 
 def _edge_components(edges: Sequence[dict[str, Any]], tol: float = 4.0) -> list[list[dict[str, Any]]]:

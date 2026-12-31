@@ -7,6 +7,7 @@ from typing import Any
 
 from ...core.extractors import extract_token
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
+from ...vector_panels import partition_page_panels
 
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _T4 = ForensicTier.T4_UNRESOLVED_OR_ENVIRONMENT_OBSTACLE
@@ -98,88 +99,89 @@ def scan_pdf_vectors_json(
         if not isinstance(page, Mapping):
             return [_obstacle(rel_path, "invalid_vector_page")]
         page_no = page.get("page", p_idx + 1)
-        has_labels = bool(page.get("has_sim_vs_anal_labels", False))
-        curves_by_color: dict[str, list[tuple[float, float, list[tuple[float, float]]]]] = {}
-        markers_by_color: dict[str, list[tuple[float, float]]] = {}
         try:
+            parsed_curves: list[tuple[str, float, float, list[tuple[float, float]], Any]] = []
             for curve in (page.get("curves") or ()):
                 raw_pts = curve.get("points") or ()
                 pts = [(float(pt[0]), float(pt[1])) for pt in raw_pts if isinstance(pt, (list, tuple)) and len(pt) >= 2]
                 if len(pts) >= 5 and all(math.isfinite(x) and math.isfinite(y) for x, y in pts):
                     xs = [p[0] for p in pts]
-                    curves_by_color.setdefault(str(curve.get("color") or ""), []).append((min(xs), max(xs), pts))
+                    parsed_curves.append((str(curve.get("color") or ""), min(xs), max(xs), pts, curve))
+            parsed_markers: list[tuple[str, float, float, Any]] = []
             for mk in (page.get("markers") or ()):
                 if isinstance(mk, Mapping) and "x" in mk and "y" in mk:
                     mx, my = float(mk["x"]), float(mk["y"])
                     if math.isfinite(mx) and math.isfinite(my):
-                        markers_by_color.setdefault(str(mk.get("color") or ""), []).append((mx, my))
-        except (TypeError, ValueError, AttributeError):
+                        parsed_markers.append((str(mk.get("color") or ""), mx, my, mk))
+            buckets = partition_page_panels(page, parsed_curves, parsed_markers)
+        except (TypeError, ValueError, AttributeError, KeyError):
             return [_obstacle(rel_path, "invalid_vector_page")]
 
-        if not has_labels or not curves_by_color:
-            continue
-        for m_color in sorted(markers_by_color):
-            dedup = _dedup_markers(markers_by_color[m_color])
-            if len(dedup) < 8:
+        for panel_idx, panel_id, has_labels, curves_by_color, markers_by_color in buckets:
+            if not has_labels or not curves_by_color:
                 continue
-            m_xmin, m_xmax = min(x for x, _ in dedup), max(x for x, _ in dedup)
-            distinct_curves = sorted(c for c in curves_by_color if c != m_color)
-            if has_labels and distinct_curves:
-                distinct_color = True
-                cand_curves = [(c_color, c) for c_color in distinct_curves for c in curves_by_color[c_color]]
-            elif has_labels and m_color in curves_by_color:
-                distinct_color = False
-                cand_curves = [(m_color, c) for c in curves_by_color[m_color]]
-            else:
-                continue
-            overlapping = [(c_color, c) for c_color, c in cand_curves if c[1] >= m_xmin - 2.0 and c[0] <= m_xmax + 2.0]
-            if not overlapping:
-                continue
-            residuals: list[float] = []
-            matched_curve_colors: set[str] = set()
-            for mx, my in dedup:
-                covering = [
-                    (c_color, _point_to_polyline_dist(mx, my, pts))
-                    for c_color, (cx0, cx1, pts) in overlapping
-                    if cx0 - 2.0 <= mx <= cx1 + 2.0
-                ]
-                if covering:
-                    best_color, best_dist = min(covering, key=lambda item: item[1])
-                    residuals.append(best_dist)
-                    if best_dist <= 0.15:
-                        matched_curve_colors.add(best_color)
-            if len(residuals) < (8 if distinct_color else 12):
-                continue
-            median_res = statistics.median(residuals)
-            max_res = max(residuals)
-            inlier_count = sum(1 for r in residuals if r <= 0.15)
-            inlier_fraction = inlier_count / len(residuals)
-            matched = (
-                (
-                    inlier_count >= 8
-                    and inlier_fraction >= 0.85
-                    and median_res <= 0.15
-                    and (len(matched_curve_colors) <= 1 or has_labels or inlier_fraction >= 0.90)
+            for m_color in sorted(markers_by_color):
+                dedup = _dedup_markers(markers_by_color[m_color])
+                if len(dedup) < 8:
+                    continue
+                m_xmin, m_xmax = min(x for x, _ in dedup), max(x for x, _ in dedup)
+                distinct_curves = sorted(c for c in curves_by_color if c != m_color)
+                if has_labels and distinct_curves:
+                    distinct_color = True
+                    cand_curves = [(c_color, c) for c_color in distinct_curves for c in curves_by_color[c_color]]
+                elif has_labels and m_color in curves_by_color:
+                    distinct_color = False
+                    cand_curves = [(m_color, c) for c in curves_by_color[m_color]]
+                else:
+                    continue
+                overlapping = [(c_color, c) for c_color, c in cand_curves if c[1] >= m_xmin - 2.0 and c[0] <= m_xmax + 2.0]
+                if not overlapping:
+                    continue
+                residuals: list[float] = []
+                matched_curve_colors: set[str] = set()
+                for mx, my in dedup:
+                    covering = [
+                        (c_color, _point_to_polyline_dist(mx, my, pts))
+                        for c_color, (cx0, cx1, pts) in overlapping
+                        if cx0 - 2.0 <= mx <= cx1 + 2.0
+                    ]
+                    if covering:
+                        best_color, best_dist = min(covering, key=lambda item: item[1])
+                        residuals.append(best_dist)
+                        if best_dist <= 0.15:
+                            matched_curve_colors.add(best_color)
+                if len(residuals) < (8 if distinct_color else 12):
+                    continue
+                median_res = statistics.median(residuals)
+                max_res = max(residuals)
+                inlier_count = sum(1 for r in residuals if r <= 0.15)
+                inlier_fraction = inlier_count / len(residuals)
+                matched = (
+                    (
+                        inlier_count >= 8
+                        and inlier_fraction >= 0.85
+                        and median_res <= 0.15
+                        and (len(matched_curve_colors) <= 1 or has_labels or inlier_fraction >= 0.90)
+                    )
+                    if distinct_color
+                    else (inlier_fraction >= 0.90 and median_res <= 0.05)
                 )
-                if distinct_color
-                else (inlier_fraction >= 0.90 and median_res <= 0.05)
-            )
-            if matched:
-                curve_color = ",".join(sorted(matched_curve_colors))
-                skey = f"{rel_path}:p{page_no}:{m_color}"
-                aid = "vecres-" + sha256(f"{rel_path}\0{page_no}\0{m_color}\0{curve_color}".encode("utf-8")).hexdigest()[:20]
-                p_ptr = f"/pages/{p_idx}/page" if "page" in page else f"/pages/{p_idx}"
-                loc_page = _json_loc(rel_path, raw_bytes, file_sha, p_ptr, skey)
-                locs = (
-                    (loc_page, _json_loc(rel_path, raw_bytes, file_sha, "/source_pdf_sha256", skey))
-                    if "source_pdf_sha256" in data else (loc_page,)
-                )
-                atoms.append(EvidenceAtom(
-                    aid,
-                    "VECTOR_MARKER_CURVE_ZERO_RESIDUAL",
-                    _T5,
-                    locators=locs,
-                    metrics={
+                if matched:
+                    curve_color = ",".join(sorted(matched_curve_colors))
+                    if panel_idx is not None:
+                        skey = f"{rel_path}:p{page_no}:panel{panel_id}:{m_color}"
+                        aid = "vecres-" + sha256(f"{rel_path}\0{page_no}\0{panel_id}\0{m_color}\0{curve_color}".encode("utf-8")).hexdigest()[:20]
+                        p_ptr = f"/pages/{p_idx}/panels/{panel_idx}/panel_id"
+                    else:
+                        skey = f"{rel_path}:p{page_no}:{m_color}"
+                        aid = "vecres-" + sha256(f"{rel_path}\0{page_no}\0{m_color}\0{curve_color}".encode("utf-8")).hexdigest()[:20]
+                        p_ptr = f"/pages/{p_idx}/page" if "page" in page else f"/pages/{p_idx}"
+                    loc_page = _json_loc(rel_path, raw_bytes, file_sha, p_ptr, skey)
+                    locs = (
+                        (loc_page, _json_loc(rel_path, raw_bytes, file_sha, "/source_pdf_sha256", skey))
+                        if "source_pdf_sha256" in data else (loc_page,)
+                    )
+                    metrics: dict[str, Any] = {
                         "page": page_no,
                         "marker_count": len(residuals),
                         "inlier_count": inlier_count,
@@ -190,8 +192,10 @@ def scan_pdf_vectors_json(
                         "max_residual_pt": round(max_res, 6),
                         "distinct_color": distinct_color,
                         "has_sim_vs_anal_labels": has_labels,
-                    },
-                    basis="fact",
-                    payload={"claim_id": aid, "rel_path": rel_path, "source_pdf": source_pdf, "page": page_no},
-                ))
+                    }
+                    payload: dict[str, Any] = {"claim_id": aid, "rel_path": rel_path, "source_pdf": source_pdf, "page": page_no}
+                    if panel_idx is not None:
+                        metrics["panel_id"] = panel_id
+                        payload["panel_id"] = panel_id
+                    atoms.append(EvidenceAtom(aid, "VECTOR_MARKER_CURVE_ZERO_RESIDUAL", _T5, locators=locs, metrics=metrics, basis="fact", payload=payload))
     return atoms
