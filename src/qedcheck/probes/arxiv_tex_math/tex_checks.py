@@ -6,6 +6,7 @@ from typing import Any, Mapping
 from ...core.extractors import extract_token
 from ...core.obligations import compute_decimal_scale
 from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, SourceLocator
+from ...text_guards import is_reductio_clause, is_singularity_clause, is_zero_log_denominator, mask_tex_verbatim_lines
 from .citation_checks import _safe_text
 
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
@@ -15,7 +16,6 @@ _LE_OP, _GE_OP, _NUM = r"(?:\\leqslant|\\leq|\\le(?![A-Za-z])|<=|<)", r"(?:\\geq
 _LE_IV_RE = re.compile(rf"(?<![A-Za-z0-9_.^\\+\-*/])(?P<a>{_NUM})\s*(?P<op1>{_LE_OP})\s*(?P<var>[^<>=$,;%]+?)\s*(?P<op2>{_LE_OP})\s*(?P<b>{_NUM})")
 _GE_IV_RE = re.compile(rf"(?<![A-Za-z0-9_.^\\+\-*/])(?P<a>{_NUM})\s*(?P<op1>{_GE_OP})\s*(?P<var>[^<>=$,;%]+?)\s*(?P<op2>{_GE_OP})\s*(?P<b>{_NUM})")
 _FRAC_RE = re.compile(r"\\(?:[dt]?frac)(?![A-Za-z])")
-_ZERO_LOG_RE = re.compile(r"\\(?:ln|log|lg)(?:_(?:\{\s*[0-9]+\s*\}|[0-9]+))?(?:\s*(?:\(\s*1\s*\)|\\left\s*\(\s*1\s*\\right\s*\)|\{\s*1\s*\})|\s+1(?![0-9.A-Za-z])(?!\s*[+\-*/^_]))")
 _HYP2F1_RE = re.compile(r"(?<![_0-9A-Za-z])(?:(?:\{\s*\})?\s*_(?:\{\s*2\s*\}|2)\s*(?:\\[,;! ]\s*)?)?F_(?:\{\s*1\s*\}|1)\s*(?:\\[,;! ]\s*)?(?:\\left\s*)?\(\s*([^,;()]+?)\s*,\s*([^;()]+?)\s*;\s*([^;()]+?)\s*;\s*1\s*(?:\\right\s*)?\)")
 _BAD_VAR_RE = re.compile(r"\\\\|\\(?:le|leq|leqslant|ge|geq|geqslant|ne|neq|eq)(?![A-Za-z])")
 _BAD_RHS_RE = re.compile(r"^(?:[._^/0-9A-Za-z]|(?:\s*[+\-*/^_])|(?:\s*\\(?:times|cdot|div|pm|mp)\b))")
@@ -89,12 +89,10 @@ def scan_dbm_addition_discrepancy(rel_path: str, raw_bytes: bytes) -> tuple[list
         atoms.append(atom); obligations.append(ob)
     return atoms, obligations
 
-_REDUCTIO_RE = re.compile(r"\b(?:contradict\w*|impossible|absurd\w*|reductio)\b", re.I)
-
 def _valid_interval_ends(stripped: str, m: re.Match[str]) -> bool:
     a_tok, var = m.group("a"), m.group("var").strip()
     if not var or len(var) > 40 or _BAD_VAR_RE.search(var) or _BAD_RHS_RE.match(stripped[m.end("b"):]): return False
-    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", var) or _REDUCTIO_RE.search(stripped): return False
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", var) or is_reductio_clause(stripped, m.start(), m.end()): return False
     if stripped[:m.start("op1")].rstrip().endswith(r"\not") or stripped[:m.start("op2")].rstrip().endswith(r"\not"): return False
     prefix = stripped[:m.start("a")].rstrip()
     if prefix and (prefix[-1] in "+-*/^_" or re.search(r"\\(?:times|cdot|div|pm|mp)$", prefix)): return False
@@ -103,8 +101,7 @@ def _valid_interval_ends(stripped: str, m: re.Match[str]) -> bool:
 
 def scan_empty_interval_bounds(rel_path: str, raw_bytes: bytes) -> tuple[list[EvidenceAtom], list[FormalObligation]]:
     lines, atoms, obligations = raw_bytes.decode("utf-8", errors="strict").splitlines(), [], []
-    for line_no, raw_line in enumerate(lines, 1):
-        stripped = _strip_tex_comment(raw_line)
+    for line_no, stripped in enumerate(mask_tex_verbatim_lines(lines), 1):
         for pattern, is_le in ((_LE_IV_RE, True), (_GE_IV_RE, False)):
             for m in pattern.finditer(stripped):
                 if not _valid_interval_ends(stripped, m): continue
@@ -137,22 +134,15 @@ def _extract_brace_arg(text: str, pos: int) -> tuple[str, int] | None:
         return (m.group(0), pos + len(m.group(0))) if m else None
     return text[pos], pos + 1
 
-def _has_top_level_add_sub(expr: str) -> bool:
-    depth = 0
-    for i, ch in enumerate(expr.strip()):
-        if ch in "{(": depth += 1
-        elif ch in "})": depth = max(0, depth - 1)
-        elif depth == 0 and ch in "+-" and i > 0: return True
-    return False
-
 def scan_literal_zero_denominator(rel_path: str, raw_bytes: bytes) -> list[EvidenceAtom]:
     lines, atoms = raw_bytes.decode("utf-8", errors="strict").splitlines(), []
-    for line_no, raw_line in enumerate(lines, 1):
-        stripped = _strip_tex_comment(raw_line)
+    for line_no, stripped in enumerate(mask_tex_verbatim_lines(lines), 1):
+        raw_line = lines[line_no - 1]
         for m in _FRAC_RE.finditer(stripped):
             num_res = _extract_brace_arg(stripped, m.end())
             den_res = _extract_brace_arg(stripped, num_res[1]) if num_res else None
-            if den_res and _ZERO_LOG_RE.search(den_res[0]) and not _has_top_level_add_sub(den_res[0]):
+            if den_res and is_zero_log_denominator(den_res[0]):
+                if is_singularity_clause(stripped, m.start(), den_res[1]): continue
                 atom_id, den = "zden-" + _atom_hash(rel_path, line_no), den_res[0].strip()
                 loc = _tex_locator(rel_path, raw_bytes, f"L{line_no}", raw_line.strip(), f"{rel_path}:L{line_no}:zden")
                 atoms.append(EvidenceAtom(atom_id, "ZERO_DENOMINATOR_EXPRESSION", _T5, (loc,),

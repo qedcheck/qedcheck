@@ -4,6 +4,7 @@ import json, re
 from typing import Any
 from ...core.extractors import extract_token
 from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, ProbeResult, SealedCorpus, SourceLocator
+from ...text_guards import find_template_leaks, is_literal_bracket_q
 from ..arxiv_tex_math.citation_checks import _DOI_STATUS_LINE_RE, _TEX_DOI_PATTERNS, _add_meta, _clean_inline_doi, _is_confirmed_404, _is_meta_json, _safe_text, doi_syntax_error, normalize_doi
 from ..arxiv_tex_math.rate_grim_checks import scan_rate_grim_inconsistencies
 from ..arxiv_tex_math.regression_grimmer_checks import scan_regression_and_grimmer
@@ -20,7 +21,6 @@ _STAT_TAG_RE = re.compile(r"(?<![A-Za-z0-9_\\])(?:t\s*\(\s*(?:df\s*=\s*)?\d+(?:\
 _UNRESOLVED_CITE_RE = re.compile(r"\(\?(?:[,;]\s*\?)*\)|\[\?(?:[,;]\s*\?)*\]|\b(?:Table|Tab\.|Figure|Fig\.|Section|Sec\.|Equation|Eq\.|Algorithm|Alg\.|Appendix|App\.|Theorem|Thm\.|Lemma|Proposition|Prop\.|Corollary|Ref\.|Refs\.)\s*\?\?(?![?A-Za-z0-9])")
 _UNCERTAIN_Q_PRE_RE, _UNCERTAIN_Q_POST_RE = re.compile(r"(?:[(\[{,:;=/><~*]|['\u2019]|[A-Za-z\u00C0-\u02AF\u0370-\u03FF\u1D00-\u1EFF\u2080-\u2089][-\u2010\u2011]|\b(?:sp|ssp|var|cf|ca?)\.)\s*$"), re.compile(r"^\s*(?:['\u2019><\u21d2\u2192\u2190]|[-\u2010\u2011][A-Za-z\u00C0-\u02AF])")
 _PROTO_FORM_RE, _CITE_ANCHOR_PRE_RE = re.compile(r"(?:^|[\s(\[{<>*])\*(?:[a-z\u00e0-\u02af\u0370-\u03ff][a-z0-9\u00e0-\u02af\u0370-\u03ff\u2080-\u2089-]*[-\u2010\u2011]|[a-z\u00e0-\u02af\u0370-\u03ff][a-z0-9\u00e0-\u02af\u0370-\u03ff\u2080-\u2089-]{1,}(?=[^\n]*(?:[<>]|['\u2018\u2019]|\b(?:q?PIE|PC|Proto-[A-Z]|OIr\.|OHG\.|OCS\.|Skt\.|Gk\.|Lat\.)\b)))"), re.compile(r"(?:\bet\s+al\.?|(?:^|[\s(\[{])\?)\s*$", re.I)
-_TEMPLATE_LEAK_RE = re.compile(r"\bMASK\d+\b|(?i:PLEASE FILL IN CAPTION HERE)|Ambitious AI Researcher")
 _ARXIV_ID_RE = re.compile(r"(?:arXiv(?:\s+preprint)?[,:\s]+(?:arXiv[:\s]+)?(?:abs/)?|arxiv\.org/(?:abs|pdf)/)(\d{2})(\d{2})\.(\d{4,5})(?:v\d+)?\b", re.IGNORECASE)
 _WRAP_ABS_ARXIV_RE = re.compile(r"(?<![A-Za-z0-9_.])abs/(\d{2})(\d{2})\.(\d{4,5})(?:v\d+)?\b", re.IGNORECASE)
 _ANACH_ARXIV_RE = re.compile(r"\barXiv\b(?![:\s]*(?:abs/)?\d{4}\.)[^.\n]{0,24}?\b(19[0-8]\d|1990)(?!\.\d|\d)", re.IGNORECASE)
@@ -197,6 +197,7 @@ def _scan_line_hygiene_and_arxiv(rel_path: str, raw_bytes: bytes, file_sha: str,
     prev = _prev_content_line(lines, idx)
     for m in _UNRESOLVED_CITE_RE.finditer(line):
         tok = m.group(0)
+        if tok == "[?]" and is_literal_bracket_q(line, m.start(), m.end()): continue
         if tok == "(?)":
             pre_ctx = f"{prev} {line[:m.start()]}" if (prev and len(line[:m.start()].strip()) <= 8) else line[:m.start()]
             if not _CITE_ANCHOR_PRE_RE.search(pre_ctx) and (is_ling_doc or _is_ling_q(line, m.start(), m.end()) or (not line[:m.start()].strip() and prev and _UNCERTAIN_Q_PRE_RE.search(prev))): continue
@@ -206,10 +207,9 @@ def _scan_line_hygiene_and_arxiv(rel_path: str, raw_bytes: bytes, file_sha: str,
         atoms.append(EvidenceAtom(aid, "UNRESOLVED_COMPILED_CITATION_MARKER", tier, (loc,),
             metrics={"rel_path": rel_path, "line": line_no, "marker": _safe_text(tok)},
             basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "marker": _safe_text(tok)}))
-    for m in _TEMPLATE_LEAK_RE.finditer(line):
-        tok = m.group(0)
-        loc = _line_loc(rel_path, raw_bytes, file_sha, line_no, m.start(), m.end(), tok, f"{rel_path}:L{line_no}:tmpl")
-        aid = "tmpl-" + _atom_hash("UNREPLACED_TEMPLATE_PLACEHOLDER", rel_path, line_no, m.start(), tok)
+    for s_pos, e_pos, tok in find_template_leaks(line, case_insensitive_author=False):
+        loc = _line_loc(rel_path, raw_bytes, file_sha, line_no, s_pos, e_pos, tok, f"{rel_path}:L{line_no}:tmpl")
+        aid = "tmpl-" + _atom_hash("UNREPLACED_TEMPLATE_PLACEHOLDER", rel_path, line_no, s_pos, tok)
         atoms.append(EvidenceAtom(aid, "UNREPLACED_TEMPLATE_PLACEHOLDER", _T5, (loc,),
             metrics={"rel_path": rel_path, "line": line_no, "placeholder": _safe_text(tok)},
             basis="fact", payload={"claim_id": aid, "rel_path": rel_path, "line": line_no, "placeholder": _safe_text(tok)}))

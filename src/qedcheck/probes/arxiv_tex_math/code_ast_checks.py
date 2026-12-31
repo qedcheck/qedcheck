@@ -35,6 +35,9 @@ class _Env:
 
 def _ident_tokens(name: str) -> tuple[str, ...]:
     return tuple(t.lower() for t in re.findall(r"[A-Za-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)))
+def _has_sem_intent(tokens: set[str]) -> bool:
+    return (any(t in {"sem", "se", "stderr"} or re.fullmatch(r"(?:sem|stderr)\d+", t) for t in tokens)
+            or any(p <= tokens for p in ({"std", "err"}, {"std", "error"}, {"standard", "error"}, {"standard", "err"})))
 def _norm_dump(node: ast.AST) -> str: return _CTX_RE.sub("", ast.dump(node, include_attributes=False))
 def _call_leaf(node: ast.expr) -> str: return node.id if isinstance(node, ast.Name) else (node.attr if isinstance(node, ast.Attribute) else "")
 def _name_ids(node: ast.AST) -> frozenset[str]: return frozenset(n.id for n in ast.walk(node) if isinstance(n, ast.Name))
@@ -217,12 +220,12 @@ def _scan_expr(node: ast.AST, lhs_tokens: set[str], fn_tokens: set[str], env: _E
         if isinstance(node.func, ast.Attribute) and node.func.attr in _MUT_METHODS: _inv_var(env.guards, _root_name(node.func.value))
     elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
         ctx = lhs_tokens | fn_tokens
-        is_sem_lhs = bool(lhs_tokens & {"sem", "se", "stderr"}) or ({"standard", "error"} <= lhs_tokens)
-        sem_ctx = bool(ctx & {"sem", "se", "stderr"}) or ({"standard", "error"} <= ctx)
+        is_sem_lhs = _has_sem_intent(lhs_tokens)
+        sem_ctx = is_sem_lhs or _has_sem_intent(fn_tokens)
         is_std, std_k = _std_info(node.left, env.std_env, bound)
         is_n, n_k = _raw_n_info(node.right, env.len_env, env.non_len, bound, sem_ctx)
-        if is_std and is_n:
-            non_sem = (not is_sem_lhs) and (bool(ctx & {"cv", "rsd"}) or any(p <= ctx for p in ({"coeff", "var"}, {"coefficient", "variation"}, {"rel", "std"}, {"relative", "std"}, {"sd", "means"}, {"rescaled", "sd"})))
+        if sem_ctx and is_std and is_n:
+            non_sem = (not is_sem_lhs) and (bool(ctx & {"cv", "rsd"}) or any(p <= ctx for p in ({"coeff", "var"}, {"coefficient", "variation"}, {"rel", "std"}, {"relative", "std"}, {"sd", "means"}, {"rescaled", "sd"})) or {"mean", "std"} <= lhs_tokens or "spacing" in lhs_tokens)
             diff_ops = (not is_sem_lhs) and std_k not in (None, _CONFLICT) and n_k not in (None, _CONFLICT) and std_k != n_k
             if not (non_sem or diff_ops): out.append(("CODE_SEM_DIVIDED_BY_N", node.lineno, {}))
     for child in ast.iter_child_nodes(node): _scan_expr(child, lhs_tokens, fn_tokens, env, bound, out)

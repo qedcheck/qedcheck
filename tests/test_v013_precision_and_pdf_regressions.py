@@ -135,9 +135,9 @@ def test_paired_counterfactual_matrix_issues_1_to_12():
     assert "CODE_SEM_DIVIDED_BY_N" in _probe_py("import statistics\nsem = statistics.stdev(scores) / len(scores)\n")
     assert "CODE_SEM_DIVIDED_BY_N" in _probe_py("import statistics\nsem = statistics.stdev(scores) / len(other_scores)\n")
     assert "CODE_SEM_DIVIDED_BY_N" in _probe_py(
-        "import statistics\nif cond:\n    s = statistics.stdev(a)\nelse:\n    s = statistics.stdev(b)\nerr = s / len(a)\n"
+        "import statistics\nif cond:\n    s = statistics.stdev(a)\nelse:\n    s = statistics.stdev(b)\nsem = s / len(a)\n"
     )
-    assert "CODE_SEM_DIVIDED_BY_N" in _probe_py("def f(scores):\n    return scores.std(0) / scores.shape[0]\n")
+    assert "CODE_SEM_DIVIDED_BY_N" in _probe_py("def compute_sem(scores):\n    return scores.std(0) / scores.shape[0]\n")
     assert "CODE_SEM_DIVIDED_BY_N" in _probe_py("def f(scores):\n    sem = scores.std(axis=1) / scores.shape[1]\n    return sem\n")
     assert _probe_py("import math, statistics\ndef f(scores):\n    n_samples = math.sqrt(len(scores))\n    return statistics.stdev(scores) / n_samples\n") == []
     assert _probe_py(

@@ -1,0 +1,271 @@
+from __future__ import annotations
+import re
+from typing import Sequence
+
+__all__ = [
+    "mask_tex_verbatim_lines",
+    "is_reductio_clause",
+    "is_singularity_clause",
+    "is_zero_log_denominator",
+    "find_template_leaks",
+    "is_literal_bracket_q",
+]
+
+_BEGIN_ENV_RE = re.compile(r"\\begin\{((?:verbatim|lstlisting|comment)\*?)\}")
+_END_ENV_RES = {
+    e: re.compile(r"\\end\{" + re.escape(e) + r"\}")
+    for e in ("verbatim", "verbatim*", "lstlisting", "lstlisting*", "comment", "comment*")
+}
+_VERB_RE = re.compile(r"\\verb\*?(?![A-Za-z])")
+_CLAUSE_BOUND_RE = re.compile(r"\.(?!\d)|\x3b|\\\\|\n|\b(?:whereas|while|however|but|although|though)\b", re.I)
+_ABBR_DOT_RE = re.compile(r"\b(?:Fig|Tab|Sec|Eq|Ref|al|cf|vs|Dr|No|e\.g|i\.e)\.$", re.I)
+_REDUCTIO_WORD_RE = re.compile(r"\b(?:contradict\w*|impossible|absurd\w*|reductio|infeasible|infeasibility|unsatisfiable|vacuous(?:ly)?)\b", re.I)
+_REDUCTIO_PHRASE_RE = re.compile(r"\bno\s+such\b|\bcannot\s+(?:exist|hold|be\s+satisfied)\b|\bdoes\s+not\s+exist\b|\bno\s+(?:valid\s+|real\s+)?solution\s+exists\b", re.I)
+_REDUCTIO_NEG_RE = re.compile(r"\b(?:not|no|never|without|neither|nor|non-?)\s+(?:a\s+|an\s+|any\s+|necessarily\s+|at\s+all\s+)?$", re.I)
+_SING_CUE_RE = re.compile(r"\b(?:poles?|singularit(?:y|ies)|singular\s+point|undefined|diverg(?:e|es|ed|ing|ent)|blows?\s+up|blew\s+up|division\s+by\s+zero|divide[ds]?\s+by\s+zero|dividing\s+by\s+zero|vanish(?:es|ing)?\s+denominator|denominator\s+vanish(?:es|ing)?)\b", re.I)
+_SING_NEG_RE = re.compile(r"\b(?:not|no|never|without|free\s+of|avoids?|avoiding|removes?|removing|removed|cancels?|canceling|cancelled|eliminates?|eliminating|eliminated|resolves?|resolving|resolved|no\s+longer)\s+(?:a\s+|an\s+|the\s+|any\s+|all\s+)?$", re.I)
+_FINITE_EQ_RE = re.compile(r"^\s*(?:=|\\approx|\\simeq|\\equiv|\bequals?\b)\s*[+-]?\d", re.I)
+_ZERO_LOG_RE = re.compile(r"\\(?:ln|log|lg)(?:_(?:\{\s*[0-9]+\s*\}|[0-9]+))?\s*(?:\(\s*1\s*\)|\{\s*1\s*\}|\s+1(?![0-9.A-Za-z])(?!\s*[+\-*/^_]))")
+_MULT_PAREN_CMDS = frozenset({"\\cdot", "\\times", "\\ast", "\\left", "\\big", "\\Big", "\\bigg", "\\Bigg", "\\bigl", "\\Bigl", "\\biggl", "\\Biggl"})
+_TRANSPARENT_BRACE_CMDS = _MULT_PAREN_CMDS | {"\\displaystyle", "\\textstyle", "\\scriptstyle"}
+_FUNC_PRE_RE = re.compile(r"(?:[\^_]|\\(?:exp|sin|cos|tan|sec|csc|cot|sinh|cosh|tanh|det|dim|max|min|sup|inf|lim|Pr|arg)(?![A-Za-z]))\s*$")
+_ZERO_AFTER_RE = re.compile(r"^\s*\^\s*(?:\{\s*0\s*\}|0(?![0-9.])|\{\s*-|-\s*\d)")
+_CMD_TAIL_RE = re.compile(r"\\[A-Za-z]+$")
+_ALPHA_TAIL_RE = re.compile(r"[A-Za-z]$")
+_CAPTION_RE = re.compile(r"(?i:PLEASE FILL IN CAPTION HERE)")
+_AUTHOR_CI_RE = re.compile(r"(?i:Ambitious AI Researcher)")
+_AUTHOR_CS_RE = re.compile(r"Ambitious AI Researcher")
+_INCLUDE_RE = re.compile(r"\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
+_MASK_RE = re.compile(r"(?<![A-Za-z0-9_])MASK\d+(?![A-Za-z0-9_])")
+_MASK_ASSET_RE = re.compile(r"(?<![A-Za-z0-9_])(MASK\d+)\.(?i:png|jpe?g|pdf|eps|svg)\b")
+_MASK_CALL_RE = re.compile(r"\btry_pack\s*\(\s*(MASK\d+)\s*\)")
+_MASK_LABEL_RE = re.compile(r"(?i:\b(?:placeholder|template)\s*[:=]?\s*)(MASK\d+)\b")
+_USAGE_HDR_RE = re.compile(r"^\s*(?i:usage|synopsis)\s*:")
+_USAGE_SENT_BOUND_RE = re.compile(r"[.\x3b!?](?:\s|$)")
+_USAGE_PROSE_RE = re.compile(r"\b(?:described|shown|reported|cited|prior|work|paper|study|method|baseline|et\s+al\.?|see\s+also|in\s+ref)\b", re.I)
+_USAGE_INTRO_RE = re.compile(r"\b(?:in|by|from|see|work|paper|study)\s+$", re.I)
+_Q_PRE_RE = re.compile(r"(?i:\b(?:help|question[- ]mark|info)\s+(?:icon|button|key|badge|symbol))\s*$")
+_Q_POST_RE = re.compile(r"^\s*(?i:(?:help\s+)?(?:icon|button|key|badge|tooltip)\b)")
+_CLICK_PRE_RE = re.compile(r"(?i:\b(?:click|press|tap)(?:ing)?\s+(?:the\s+)?)$")
+_CLICK_POST_RE = re.compile(r"^\s*(?i:(?:icon|button|key|for\s+help\b))")
+
+
+def _matching_close(s: str, pos: int) -> int:
+    open_ch = s[pos]
+    close_ch = "}" if open_ch == "{" else ")" if open_ch == "(" else "]"
+    depth, i = 0, pos
+    while i < len(s):
+        if s[i] == "\\":
+            i += 2
+            continue
+        if s[i] == open_ch:
+            depth += 1
+        elif s[i] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def mask_tex_verbatim_lines(lines: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    active: str | None = None
+    for line in lines:
+        chars, n, i = list(line), len(line), 0
+        while i < n:
+            if active is not None:
+                m = _END_ENV_RES[active].search(line, i)
+                if m is None:
+                    chars[i:] = " " * (n - i)
+                    i = n
+                else:
+                    chars[i:m.end()] = " " * (m.end() - i)
+                    active = None
+                    i = m.end()
+                continue
+            if line[i] == "%":
+                chars[i:] = " " * (n - i)
+                break
+            if line[i] == "\\":
+                bm = _BEGIN_ENV_RE.match(line, i)
+                if bm:
+                    end_b, env_name = bm.end(), bm.group(1)
+                    if env_name.startswith("lstlisting"):
+                        p = end_b
+                        while p < n and line[p].isspace():
+                            p += 1
+                        if p < n and line[p] == "[" and (q := line.find("]", p + 1)) != -1:
+                            end_b = q + 1
+                    chars[i:end_b] = " " * (end_b - i)
+                    active = env_name
+                    i = end_b
+                    continue
+                vm = _VERB_RE.match(line, i)
+                if vm and vm.end() < n and not line[vm.end()].isspace():
+                    close = line.find(line[vm.end()], vm.end() + 1)
+                    end_v = close + 1 if close != -1 else n
+                    chars[i:end_v] = " " * (end_v - i)
+                    i = end_v
+                    continue
+                i += 2
+                continue
+            i += 1
+        out.append("".join(chars))
+    return out
+
+
+def _clause_span(text: str, start: int, end: int) -> tuple[int, int]:
+    lo, hi = 0, len(text)
+    for m in _CLAUSE_BOUND_RE.finditer(text):
+        if m.group(0) == "." and _ABBR_DOT_RE.search(text[:m.end()]):
+            continue
+        if m.end() <= start:
+            lo = max(lo, m.end())
+        elif m.start() >= end:
+            return lo, m.start()
+    return lo, hi
+
+
+def is_reductio_clause(text: str, start: int, end: int) -> bool:
+    lo, hi = _clause_span(text, start, end)
+    seg = text[lo:hi]
+    if _REDUCTIO_PHRASE_RE.search(seg):
+        return True
+    return any(not _REDUCTIO_NEG_RE.search(seg[:m.start()]) for m in _REDUCTIO_WORD_RE.finditer(seg))
+
+
+def is_singularity_clause(text: str, start: int, end: int) -> bool:
+    lo, hi = _clause_span(text, start, end)
+    after = re.sub(r"^(?:\s|\$|\\\))+", "", text[end:hi])
+    if _FINITE_EQ_RE.match(after):
+        return False
+    seg = text[lo:hi]
+    return any(not _SING_NEG_RE.search(seg[:m.start()]) for m in _SING_CUE_RE.finditer(seg))
+
+
+def _unwrap_outer(s: str) -> str:
+    while True:
+        s = s.strip()
+        while s and s[0] in "+-":
+            s = s[1:].lstrip()
+        if len(s) >= 2 and s[0] in "({" and _matching_close(s, 0) == len(s) - 1:
+            s = s[1:-1]
+        else:
+            return s
+
+
+def _is_binary_sign(s: str, i: int) -> bool:
+    j = i - 1
+    while j >= 0 and s[j].isspace():
+        j -= 1
+    if j < 0 or s[j] in "({[*^/_":
+        return False
+    return not re.search(r"\\(?:cdot|times)$", s[:j + 1])
+
+
+def _top_add_sub(s: str) -> bool:
+    depth, i = 0, 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in "+-" and _is_binary_sign(s, i):
+            return True
+        i += 1
+    return False
+
+
+def _frames_before(s: str, pos: int) -> list[list[object]]:
+    stack: list[list[object]] = []
+    i = 0
+    while i < pos:
+        ch = s[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in "({[":
+            before = s[:i].rstrip()
+            cm = _CMD_TAIL_RE.search(before)
+            if ch == "(":
+                opaque = (cm is not None and cm.group(0) not in _MULT_PAREN_CMDS) or (cm is None and bool(_ALPHA_TAIL_RE.search(before)))
+            elif ch == "{":
+                opaque = bool(before) and (before[-1] in "^_" or (cm is not None and cm.group(0) not in _TRANSPARENT_BRACE_CMDS))
+            else:
+                opaque = True
+            stack.append([ch, opaque, False, i])
+        elif ch in ")}]":
+            if stack:
+                stack.pop()
+        elif ch in "+-" and _is_binary_sign(s, i) and stack:
+            stack[-1][2] = True
+        i += 1
+    return stack
+
+
+def is_zero_log_denominator(den: str) -> bool:
+    s = re.sub(r"\\left\s*\(", "(", den)
+    s = re.sub(r"\\right\s*\)", ")", s)
+    s = _unwrap_outer(s)
+    if _top_add_sub(s):
+        return False
+    for m in _ZERO_LOG_RE.finditer(s):
+        stack = _frames_before(s, m.start())
+        if any(bool(f[1]) for f in stack):
+            continue
+        bad_group = False
+        for f in stack:
+            open_pos = int(f[3])
+            close_pos = _matching_close(s, open_pos)
+            if close_pos != -1 and _top_add_sub(s[open_pos + 1:close_pos]):
+                bad_group = True
+                break
+        if bad_group or _FUNC_PRE_RE.search(s[:m.start()]):
+            continue
+        after_positions = [m.end()]
+        if len(stack) == 1:
+            close_pos = _matching_close(s, int(stack[0][3]))
+            if close_pos != -1:
+                after_positions.append(close_pos + 1)
+        if not any(_ZERO_AFTER_RE.match(s[p:]) for p in after_positions):
+            return True
+    return False
+
+
+def find_template_leaks(line: str, *, case_insensitive_author: bool = False) -> list[tuple[int, int, str]]:
+    spans: dict[tuple[int, int], str] = {}
+    author_pat = _AUTHOR_CI_RE if case_insensitive_author else _AUTHOR_CS_RE
+    for pat in (_CAPTION_RE, author_pat):
+        for m in pat.finditer(line):
+            spans[(m.start(), m.end())] = m.group(0)
+    for im in _INCLUDE_RE.finditer(line):
+        base = im.start(1)
+        for mm in _MASK_RE.finditer(im.group(1)):
+            spans[(base + mm.start(), base + mm.end())] = mm.group(0)
+    for pat in (_MASK_ASSET_RE, _MASK_CALL_RE, _MASK_LABEL_RE):
+        for m in pat.finditer(line):
+            spans[(m.start(1), m.end(1))] = m.group(1)
+    return [(s, e, spans[(s, e)]) for s, e in sorted(spans)]
+
+
+def is_literal_bracket_q(line: str, start: int, end: int) -> bool:
+    if line[start:end] != "[?]":
+        return False
+    hm = _USAGE_HDR_RE.match(line)
+    if hm and hm.end() <= start:
+        between = line[hm.end():start]
+        if not _USAGE_SENT_BOUND_RE.search(between) and not _USAGE_PROSE_RE.search(between) and not _USAGE_INTRO_RE.search(between):
+            return True
+    pre, post = line[:start], line[end:]
+    if any(pre.endswith(q) and post.startswith(q) for q in ("`", '"', "'", "/")):
+        return True
+    for delim in ("`", "/"):
+        a, b = pre.rfind(delim), post.find(delim)
+        if a != -1 and b != -1 and not any(c.isspace() for c in pre[a + 1:] + post[:b]):
+            return True
+    return bool(_Q_PRE_RE.search(pre) or _Q_POST_RE.match(post) or (_CLICK_PRE_RE.search(pre) and _CLICK_POST_RE.match(post)))

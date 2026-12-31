@@ -4,8 +4,9 @@ import re
 from typing import Any, Mapping
 
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
+from ...text_guards import find_template_leaks, mask_tex_verbatim_lines
 from .citation_checks import _add_meta, _is_confirmed_404, _is_meta_json, _parse_bib_with_lines, _parse_year, _safe_text, normalize_doi
-from .table_stats_checks import _strip_tex_comment, _tex_loc
+from .table_stats_checks import _tex_loc
 
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _BAD_BIB_KEYS = frozenset({"none", "null", "nan", "tbd", "todo", "placeholder", "unknown", "xxx", "n/a", "undefined"})
@@ -17,8 +18,6 @@ _ARXIV_ID_RE = re.compile(
 _BARE_ARXIV_RE = re.compile(r"^(?:arXiv[:\s]+)?(?P<yy>\d{2})(?P<mm>\d{2})\.(?P<seq>\d{4,5})(?:v\d+)?$", re.IGNORECASE)
 _CITE_CMD_RE = re.compile(r"\\(?:[Cc]ite(?:t|p|alp|alt|author|year|yearpar)?|autocite|textcite|parencite)\*?(?:\s*\[[^\]]*\]){0,2}\s*\{([^}]*)\}")
 _BIBITEM_RE = re.compile(r"\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}")
-_TEMPLATE_LEAK_RE = re.compile(r"\bMASK\d+\b|(?i:PLEASE FILL IN CAPTION HERE|Ambitious AI Researcher)")
-_ENV_SKIP_RE = (re.compile(r"\\begin\{(verbatim|lstlisting|comment)\*?\}"), re.compile(r"\\end\{(verbatim|lstlisting|comment)\*?\}"))
 
 
 def _atom(kind: str, locs: tuple[SourceLocator, ...], metrics: dict[str, Any], payload: dict[str, Any], *parts: Any) -> EvidenceAtom:
@@ -149,23 +148,19 @@ def scan_bib_and_arxiv_hygiene(artifacts: Mapping[str, bytes]) -> list[EvidenceA
         try: lines = raw.decode("utf-8", errors="strict").splitlines()
         except UnicodeDecodeError: continue
         tex_files.append((rel_path, raw, lines))
-        for raw_line in lines:
-            for bm in _BIBITEM_RE.finditer(_strip_tex_comment(raw_line)):
+        for stripped in mask_tex_verbatim_lines(lines):
+            for bm in _BIBITEM_RE.finditer(stripped):
                 for part in bm.group(1).split(","):
                     if k := part.strip(): defined_keys.add(k.casefold())
     for rel_path, raw, lines in tex_files:
-        file_sha, in_skip = sha256(raw).hexdigest(), False
+        file_sha = sha256(raw).hexdigest()
+        masked_lines = mask_tex_verbatim_lines(lines)
         seen_arxiv: set[tuple[int, str]] = set()
         seen_undef: set[tuple[int, str]] = set()
-        for lno, raw_line in enumerate(lines, 1):
-            stripped = _strip_tex_comment(raw_line)
-            if _ENV_SKIP_RE[0].search(stripped): in_skip = True
-            if in_skip:
-                if _ENV_SKIP_RE[1].search(stripped): in_skip = False
-                continue
-            for lm in _TEMPLATE_LEAK_RE.finditer(stripped):
-                loc = _tex_loc(rel_path, raw, file_sha, lno, lm.start(), lm.end(), lm.group(0), f"{rel_path}:L{lno}:tmpl")
-                atoms.append(_atom("UNREPLACED_TEMPLATE_PLACEHOLDER", (loc,), {"rel_path": rel_path, "line": lno, "placeholder": _safe_text(lm.group(0))}, {"rel_path": rel_path, "line": lno, "placeholder": _safe_text(lm.group(0))}, rel_path, lno, lm.start(), lm.group(0)))
+        for lno, stripped in enumerate(masked_lines, 1):
+            for s_pos, e_pos, tok in find_template_leaks(stripped, case_insensitive_author=True):
+                loc = _tex_loc(rel_path, raw, file_sha, lno, s_pos, e_pos, tok, f"{rel_path}:L{lno}:tmpl")
+                atoms.append(_atom("UNREPLACED_TEMPLATE_PLACEHOLDER", (loc,), {"rel_path": rel_path, "line": lno, "placeholder": _safe_text(tok)}, {"rel_path": rel_path, "line": lno, "placeholder": _safe_text(tok)}, rel_path, lno, s_pos, tok))
             for am in _ARXIV_ID_RE.finditer(stripped):
                 yy_s, mm_s, seq_s = am.group("yy"), am.group("mm"), am.group("seq")
                 reason, doi_key = _arxiv_reason(yy_s, mm_s, seq_s, meta_store)
