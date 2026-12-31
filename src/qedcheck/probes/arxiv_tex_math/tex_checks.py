@@ -178,7 +178,12 @@ def scan_divergent_hyp2f1(rel_path: str, raw_bytes: bytes) -> list[EvidenceAtom]
     for line_no, raw_line in enumerate(lines, 1):
         for m in _HYP2F1_RE.finditer(_strip_tex_comment(raw_line)):
             a, b, c = (_parse_tex_rational(m.group(i)) for i in (1, 2, 3))
-            if a is None or b is None or c is None or not (c <= a + b): continue
+            if a is None or b is None or c is None: continue
+            s_params = [p for p in (a, b) if p.denominator == 1 and p <= 0]
+            if s_params:
+                c_nonpos_int = c.denominator == 1 and c <= 0
+                if not c_nonpos_int or c <= max(s_params): continue
+            elif not (c <= a + b): continue
             atom_id = "hyp2f1-" + _atom_hash(rel_path, line_no, m.start())
             loc = _make_tex_locator(rel_path, raw_bytes, line_no, m.start(), m.end(), m.group(0), f"{rel_path}:L{line_no}:hyp2f1")
             atoms.append(EvidenceAtom(atom_id, "DIVERGENT_HYPERGEOMETRIC_AT_UNITY", _T5, (loc,),

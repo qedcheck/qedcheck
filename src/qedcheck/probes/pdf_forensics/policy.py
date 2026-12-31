@@ -4,7 +4,7 @@ import json, re
 from typing import Any
 from ...core.extractors import extract_token
 from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, ProbeResult, SealedCorpus, SourceLocator
-from ..arxiv_tex_math.citation_checks import _TEX_DOI_PATTERNS, _add_meta, _clean_inline_doi, _is_confirmed_404, _is_meta_json, _safe_text, doi_syntax_error, normalize_doi
+from ..arxiv_tex_math.citation_checks import _DOI_STATUS_LINE_RE, _TEX_DOI_PATTERNS, _add_meta, _clean_inline_doi, _is_confirmed_404, _is_meta_json, _safe_text, doi_syntax_error, normalize_doi
 from ..arxiv_tex_math.rate_grim_checks import scan_rate_grim_inconsistencies
 from ..arxiv_tex_math.regression_grimmer_checks import scan_regression_and_grimmer
 from ..arxiv_tex_math.table_stats_checks import _GRIM_PROSE_RES, _GRIM_UNIT_RE, _STAT_RE, _atom_hash, _eval_stat_match, _grim_check, _stat_clause_ctx
@@ -135,13 +135,14 @@ def _scan_line_citations(rel_path: str, raw_bytes: bytes, file_sha: str, lines: 
     atoms, seen, line_no, matched_spans = [], set(), idx + 1, list(consumed_spans.get(idx, ()) if consumed_spans else ())
     overlaps_consumed = lambda a, b: any(max(a, cs) < min(b, ce) for cs, ce in matched_spans)
     em = _EOL_DOI_INTRO_RE.search(line)
-    if em and overlaps_consumed(em.start(1), em.end(1)): em = None
+    if em and (overlaps_consumed(em.start(1), em.end(1)) or _DOI_STATUS_LINE_RE.match(_next_content_line(lines, idx).lstrip())): em = None
     scan_line = line[:em.start()] if em else line
     for pat, grp in (*((p, None) for p in _TEX_DOI_PATTERNS), (_BARE_DOI_RE, 1)):
         for m in pat.finditer(scan_line):
             g_idx = grp if grp is not None else next(i for i, g in enumerate(m.groups(), 1) if g is not None)
             raw_span, s_pos = m.group(g_idx), m.start(g_idx)
             if raw_span.rstrip().endswith(":") or overlaps_consumed(s_pos, m.end(g_idx)): continue
+            if pat is _TEX_DOI_PATTERNS[3] and _DOI_STATUS_LINE_RE.match(f"{scan_line[s_pos:].rstrip()} {_next_content_line(lines, idx).lstrip()}"): continue
             cand, is_interleaved = _rejoin_wrapped_doi(lines, idx, scan_line, raw_span, _clean_inline_doi(raw_span), m.end(g_idx), page_uris)
             if not cand or cand.casefold() == "doi": continue
             raw_tok, e_pos = (cand, s_pos + len(cand)) if raw_span.startswith(cand) else (raw_span, m.end(g_idx))

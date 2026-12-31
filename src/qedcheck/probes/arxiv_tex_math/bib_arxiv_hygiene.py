@@ -80,10 +80,11 @@ def _arxiv_reason(yy_s: str, mm_s: str, seq_s: str, meta_store: Mapping[str, lis
     return "", doi_key
 
 
-def _scan_bib_files(artifacts: Mapping[str, bytes], meta_store: Mapping[str, list[dict[str, Any]]]) -> tuple[list[EvidenceAtom], set[str], bool]:
+def _scan_bib_files(artifacts: Mapping[str, bytes], meta_store: Mapping[str, list[dict[str, Any]]]) -> tuple[list[EvidenceAtom], set[str], bool, bool]:
     atoms: list[EvidenceAtom] = []
     defined_keys: set[str] = set()
     parsed_any = False
+    bib_parse_failed = False
     for rel_path in sorted(artifacts):
         if not rel_path.casefold().endswith(".bib"): continue
         raw = artifacts[rel_path]
@@ -91,6 +92,7 @@ def _scan_bib_files(artifacts: Mapping[str, bytes], meta_store: Mapping[str, lis
             entries = _parse_bib_with_lines(raw)
             lines = raw.decode("utf-8", errors="strict").splitlines()
         except (UnicodeDecodeError, ValueError):
+            bib_parse_failed = True
             continue
         parsed_any, file_sha = True, sha256(raw).hexdigest()
         seen_keys: dict[str, list[tuple[int, SourceLocator, str]]] = {}
@@ -132,13 +134,13 @@ def _scan_bib_files(artifacts: Mapping[str, bytes], meta_store: Mapping[str, lis
         for k_cf, occs in sorted(seen_keys.items()):
             if len(occs) >= 2:
                 atoms.append(_atom("DUPLICATE_BIBTEX_KEY", tuple(loc for _, loc, _ in occs), {"rel_path": rel_path, "bib_key": _safe_text(occs[0][2]), "lines": [ln for ln, _, _ in occs], "count": len(occs)}, {"rel_path": rel_path, "bib_key": _safe_text(occs[0][2]), "lines": [ln for ln, _, _ in occs]}, rel_path, k_cf))
-    return atoms, defined_keys, parsed_any
+    return atoms, defined_keys, parsed_any, bib_parse_failed
 
 
 def scan_bib_and_arxiv_hygiene(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
     """Scan .bib and .tex artifacts for BibTeX key hygiene, undefined citations, arXiv anomalies, and template leaks."""
     meta_store = _load_meta_store(artifacts)
-    atoms, defined_keys, parsed_any_bib = _scan_bib_files(artifacts, meta_store)
+    atoms, defined_keys, parsed_any_bib, bib_parse_failed = _scan_bib_files(artifacts, meta_store)
     has_bbl = any(p.casefold().endswith(".bbl") for p in artifacts)
     tex_files: list[tuple[str, bytes, list[str]]] = []
     for rel_path in sorted(artifacts):
@@ -171,7 +173,7 @@ def scan_bib_and_arxiv_hygiene(artifacts: Mapping[str, bytes]) -> list[EvidenceA
                     seen_arxiv.add((lno, doi_key))
                     loc = _tex_loc(rel_path, raw, file_sha, lno, am.start(), am.end(), am.group(0), doi_key)
                     atoms.append(_atom("INVALID_OR_UNRESOLVED_ARXIV_ID", (loc,), {"rel_path": rel_path, "line": lno, "arxiv_id": f"{yy_s}{mm_s}.{seq_s}", "doi": doi_key, "reason": reason}, {"rel_path": rel_path, "line": lno, "arxiv_id": f"{yy_s}{mm_s}.{seq_s}", "reason": reason}, rel_path, lno, doi_key))
-            if parsed_any_bib and not has_bbl:
+            if parsed_any_bib and not has_bbl and not bib_parse_failed:
                 for cm in _CITE_CMD_RE.finditer(stripped):
                     grp_start, pos = cm.start(1), 0
                     for seg in cm.group(1).split(","):

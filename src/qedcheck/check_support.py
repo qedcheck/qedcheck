@@ -13,8 +13,8 @@ from .assertion_polarity import (
 )
 from .probes.arxiv_tex_math.bib_arxiv_hygiene import _ARXIV_ID_RE as _BIB_ARXIV_ID_RE, _BARE_ARXIV_RE
 from .probes.arxiv_tex_math.citation_checks import (
-    _TEX_DOI_PATTERNS, _TEX_ENV_SKIP_RE, _clean_inline_doi, _is_confirmed_404,
-    _normalize_fetch_target, _parse_bib_with_lines, _strip_tex_comment_keep_url,
+    _DOI_STATUS_LINE_RE, _TEX_DOI_PATTERNS, _TEX_ENV_SKIP_RE, _clean_inline_doi, _is_confirmed_404,
+    _normalize_fetch_target, _parse_bib_with_lines, _raw_doi_text, _strip_tex_comment_keep_url,
     doi_syntax_error, fetch_citation_metadata, normalize_doi,
 )
 from .probes.arxiv_tex_math.table_stats_checks import _parse_tables
@@ -49,17 +49,19 @@ def _valid_arxiv_doi(yy_s: str, mm_s: str, seq_s: str) -> str:
     return "" if not (1 <= mm <= 12) or (yy <= 25 and seq > 28000) else f"10.48550/arxiv.{yy_s}{mm_s}.{seq_s}"
 
 
-def _record_doi(targets: set[str], raw_doi: str) -> None:
+def _record_doi(targets: set[str], raw_doi: str, raw_map: dict[str, str] | None = None) -> None:
     if raw_doi and not doi_syntax_error(raw_doi):
         targets.add(normalize_doi(raw_doi))
+        if raw_map is not None:
+            raw_map.setdefault(normalize_doi(raw_doi), _raw_doi_text(raw_doi))
 
 
-def _scan_bib_targets(raw: bytes, targets: set[str]) -> None:
+def _scan_bib_targets(raw: bytes, targets: set[str], raw_map: dict[str, str] | None = None) -> None:
     for _, _, fields, _ in _parse_bib_with_lines(raw):
         url_val = str(fields.get("url") or "")
         raw_doi = fields.get("doi") or (url_val if "doi.org/" in url_val.lower() else "")
         if raw_doi and raw_doi.strip():
-            _record_doi(targets, raw_doi.strip())
+            _record_doi(targets, raw_doi.strip(), raw_map)
         for fld in _BIB_ARXIV_FIELDS:
             val = fields.get(fld, "")
             if not val:
@@ -73,7 +75,7 @@ def _scan_bib_targets(raw: bytes, targets: set[str]) -> None:
                     targets.add(doi_key)
 
 
-def _scan_tex_targets(raw: bytes, targets: set[str]) -> None:
+def _scan_tex_targets(raw: bytes, targets: set[str], raw_map: dict[str, str] | None = None) -> None:
     skip_env = ""
     for raw_line in raw.decode("utf-8", errors="strict").splitlines():
         clean = _strip_tex_comment_keep_url(raw_line)
@@ -87,13 +89,13 @@ def _scan_tex_targets(raw: bytes, targets: set[str]) -> None:
             continue
         for pat in _TEX_DOI_PATTERNS:
             for m in pat.finditer(clean):
-                _record_doi(targets, _clean_inline_doi(next(g for g in m.groups() if g is not None)))
+                _record_doi(targets, _clean_inline_doi(next(g for g in m.groups() if g is not None)), raw_map)
         for am in _BIB_ARXIV_ID_RE.finditer(clean):
             if doi_key := _valid_arxiv_doi(am.group("yy"), am.group("mm"), am.group("seq")):
                 targets.add(doi_key)
 
 
-def _scan_pdf_pages_targets(raw: bytes, targets: set[str]) -> None:
+def _scan_pdf_pages_targets(raw: bytes, targets: set[str], raw_map: dict[str, str] | None = None) -> None:
     lines = raw.decode("utf-8", errors="strict").splitlines()
     page_uris: tuple[str, ...] = ()
     consumed_spans: dict[int, list[tuple[int, int]]] = {}
@@ -122,6 +124,8 @@ def _scan_pdf_pages_targets(raw: bytes, targets: set[str]) -> None:
                 raw_span, s_pos = m.group(g_idx), m.start(g_idx)
                 if raw_span.rstrip().endswith(":") or overlaps(s_pos, m.end(g_idx)):
                     continue
+                if pat is _TEX_DOI_PATTERNS[3] and _DOI_STATUS_LINE_RE.match(f"{scan_line[s_pos:].rstrip()} {_next_content_line(lines, idx).lstrip()}"):
+                    continue
                 cand, is_interleaved = _rejoin_wrapped_doi(
                     lines, idx, scan_line, raw_span, _clean_inline_doi(raw_span), m.end(g_idx), page_uris,
                 )
@@ -130,16 +134,17 @@ def _scan_pdf_pages_targets(raw: bytes, targets: set[str]) -> None:
                 e_pos = s_pos + len(cand) if raw_span.startswith(cand) else m.end(g_idx)
                 matched_spans.append((s_pos, max(e_pos, m.end(g_idx))))
                 if not is_interleaved:
-                    _record_doi(targets, cand)
+                    _record_doi(targets, cand, raw_map)
         if em and not re.sub(r"^doi\s*:\s*", "", em.group(1).strip(), flags=re.IGNORECASE).strip():
             nxt_idx, nxt_raw = _next_content_entry(lines, idx)
             nxt_l = nxt_raw.lstrip()
             if nxt_idx >= 0 and re.fullmatch(r"10\.\d{0,9}", nxt_l.rstrip()):
                 if reg_j := _join_reg_split(nxt_l.rstrip(), _next_content_line(lines, nxt_idx), page_uris):
-                    _record_doi(targets, reg_j)
+                    _record_doi(targets, reg_j, raw_map)
             elif (
                 nxt_idx >= 0 and not _VALID_EOL_CONT_RE.match(nxt_l)
                 and not _EOL_DOI_INTRO_RE.fullmatch(nxt_l) and not _NEXT_REF_RE.match(nxt_l)
+                and not _DOI_STATUS_LINE_RE.match(nxt_l)
                 and (mm := _MALFORMED_NEXT_DOI_RE.match(nxt_raw))
             ):
                 tok = mm.group("tok").rstrip(" \t.,;:")
@@ -156,7 +161,8 @@ def _scan_pdf_pages_targets(raw: bytes, targets: set[str]) -> None:
                 targets.add(doi_key)
 
 
-def extract_corpus_citation_targets(artifacts: Mapping[str, bytes], *, packs: str = "auto") -> list[str]:
+def extract_corpus_citation_targets(artifacts: Mapping[str, bytes], *, packs: str = "auto",
+                                    raw_map: dict[str, str] | None = None) -> list[str]:
     """Deterministically extract valid normalized DOIs and arXiv DOIs for selected probe packs."""
     selected = _selected_packs(packs)
     scan_arxiv = selected is None or "arxiv_tex_math" in selected
@@ -166,11 +172,11 @@ def extract_corpus_citation_targets(artifacts: Mapping[str, bytes], *, packs: st
         lower, raw = rel_path.casefold(), artifacts[rel_path]
         try:
             if scan_arxiv and lower.endswith(".bib"):
-                _scan_bib_targets(raw, targets)
+                _scan_bib_targets(raw, targets, raw_map)
             elif scan_arxiv and lower.endswith(".tex"):
-                _scan_tex_targets(raw, targets)
+                _scan_tex_targets(raw, targets, raw_map)
             elif scan_pdf and lower.endswith(".pdf_pages.txt"):
-                _scan_pdf_pages_targets(raw, targets)
+                _scan_pdf_pages_targets(raw, targets, raw_map)
         except (UnicodeDecodeError, ValueError):
             continue
     return sorted(targets)
@@ -200,12 +206,13 @@ def enrich_artifacts_online(
     artifacts: dict[str, bytes], *, mailto: str = "", opener: Any = None, timeout: float = 15.0, packs: str = "auto",
 ) -> tuple[dict[str, bytes], dict[str, Any], list[str]]:
     """Fetch missing citation metadata from Crossref/DataCite/OpenAlex into a new companion JSON artifact."""
-    targets = extract_corpus_citation_targets(artifacts, packs=packs)
+    raw_map: dict[str, str] = {}
+    targets = extract_corpus_citation_targets(artifacts, packs=packs, raw_map=raw_map)
     covered = collect_sealed_metadata_dois(artifacts)
     to_fetch = [d for d in targets if d not in covered]
     if not to_fetch:
         return artifacts, {"dois_detected": len(targets), "fetched": 0, "resolved": 0, "not_found": 0, "errors": 0, "injected_artifact": ""}, []
-    fetch_list = [d.replace("%", "%25") for d in to_fetch]
+    fetch_list = [raw_map.get(d, d).replace("%", "%25") for d in to_fetch]
     raw_meta = fetch_citation_metadata(fetch_list, mailto=mailto, opener=opener, timeout=timeout)
     data = json.loads(raw_meta.decode("utf-8"))
     normalized_out: dict[str, Any] = {}
