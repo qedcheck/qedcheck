@@ -84,6 +84,7 @@ def _scan_bib_files(artifacts: Mapping[str, bytes], meta_store: Mapping[str, lis
     atoms: list[EvidenceAtom] = []
     defined_keys: set[str] = set()
     parsed_any = False
+    had_bib_error = False
     for rel_path in sorted(artifacts):
         if not rel_path.casefold().endswith(".bib"): continue
         raw = artifacts[rel_path]
@@ -91,6 +92,7 @@ def _scan_bib_files(artifacts: Mapping[str, bytes], meta_store: Mapping[str, lis
             entries = _parse_bib_with_lines(raw)
             lines = raw.decode("utf-8", errors="strict").splitlines()
         except (UnicodeDecodeError, ValueError):
+            had_bib_error = True
             continue
         parsed_any, file_sha = True, sha256(raw).hexdigest()
         seen_keys: dict[str, list[tuple[int, SourceLocator, str]]] = {}
@@ -132,7 +134,7 @@ def _scan_bib_files(artifacts: Mapping[str, bytes], meta_store: Mapping[str, lis
         for k_cf, occs in sorted(seen_keys.items()):
             if len(occs) >= 2:
                 atoms.append(_atom("DUPLICATE_BIBTEX_KEY", tuple(loc for _, loc, _ in occs), {"rel_path": rel_path, "bib_key": _safe_text(occs[0][2]), "lines": [ln for ln, _, _ in occs], "count": len(occs)}, {"rel_path": rel_path, "bib_key": _safe_text(occs[0][2]), "lines": [ln for ln, _, _ in occs]}, rel_path, k_cf))
-    return atoms, defined_keys, parsed_any
+    return atoms, defined_keys, parsed_any and not had_bib_error
 
 
 def scan_bib_and_arxiv_hygiene(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
