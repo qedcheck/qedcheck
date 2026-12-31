@@ -351,7 +351,7 @@ def test_ipynb_claims_rational_lcm_and_t4_diagnostics(tmp_path):
             },
             {"claim_id": "bad-unknown-fam", "family": "nonexistent_family"},
             {"claim_id": "bad-missing-art", "family": "bound_gap", "lo_locator": {"rel_path": "missing.json", "coord": "/a"}, "hi_locator": {"rel_path": "analysis.ipynb", "coord": "/cells/0/outputs/0/data/x1"}},
-            {"claim_id": "bad-coord", "family": "bound_gap", "lo_locator": {"rel_path": "analysis.ipynb", "coord": "/cells/99/missing"}, "hi_locator": {"rel_path": "analysis.ipynb", "coord": "/cells/0/outputs/0/data/x1"}},
+            {"claim_id": "bad_coord", "family": "bound_gap", "lo_locator": {"rel_path": "analysis.ipynb", "coord": "/cells/99/missing"}, "hi_locator": {"rel_path": "analysis.ipynb", "coord": "/cells/0/outputs/0/data/x1"}},
             {"claim_id": "bad-tok-mismatch", "family": "bound_gap", "lo_locator": {"rel_path": "analysis.ipynb", "coord": "/cells/0/outputs/0/data/x1", "raw_token": "999"}, "hi_locator": {"rel_path": "analysis.ipynb", "coord": "/cells/0/outputs/0/data/x2", "raw_token": "20"}},
             {"claim_id": "bad-schema-fraud", "family": "linear_sum", "locators": [], "coeffs": ["1"]},
         ]

@@ -25,7 +25,7 @@ from qedcheck.probes.bio_ooxml_jats_pdb import parse_wwpdb_validation_xml, parse
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PKG = "http://schemas.openxmlformats.org/package/2006/relationships"
-FROZEN_DIGEST = "48846748525885e8877feacac87f6b06a0e20201d729e8f351400dc12346b5b1"
+FROZEN_DIGEST = "4009770d2367fc2368e31b71bbfed53dbbaf581c1b7c3996f483e64d4e8009f6"
 
 
 def summary_check(values, reported_mean, reported_sd):
@@ -135,7 +135,7 @@ def build_frozen_fixture():
     for row in range(2, 12):
         source[f"A{row}"], destination[f"A{row}"] = str(row - 1), str(row - 1)
         source[f"B{row}"], destination[f"B{row}"] = source_values[row - 2], destination_values[row - 2]
-    left, right = {"B1": ("shared-construct", None, "inlineStr")}, {"E1": ("shared-construct", None, "inlineStr")}
+    left, right = {"B1": ("shared_construct", None, "inlineStr")}, {"E1": ("shared_construct", None, "inlineStr")}
     for row, value in enumerate([".21", ".53", ".32", ".74", ".43", ".95", ".64", ".86", ".17"], 2):
         left[f"A{row}"], right[f"D{row}"] = str(row), str(row)
         left[f"B{row}"], right[f"E{row}"] = value, value

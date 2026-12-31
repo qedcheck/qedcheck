@@ -90,7 +90,7 @@ def make_obligation(obligation_id: str, family: str, series_key: str, *, src_loc
 
 @dataclass(frozen=True)
 class ComplianceReport(JsonRecord):
-    """Machine-verifiable L1-L4 compliance report for a community ProbePack."""
+    """Machine-verifiable compliance report for a community ProbePack."""
     pack_id: str
     passed: bool
     checks: dict[str, bool]
@@ -124,7 +124,7 @@ def _check_locator(loc: Any, corpus: SealedCorpus, label: str, errors: list[str]
 
 def verify_probe_pack_compliance(pack: Any, *, positive_corpus: SealedCorpus | None = None,
                                  negative_corpus: SealedCorpus | None = None) -> ComplianceReport:
-    """Verify L1-L4 compliance invariants for a ProbePack without raising on failures."""
+    """Verify compliance invariants for a ProbePack without raising on failures."""
     raw_pid, probe_fn = getattr(pack, "pack_id", ""), getattr(pack, "probe", None)
     pack_id = raw_pid if isinstance(raw_pid, str) else ""
     valid_interface = isinstance(raw_pid, str) and bool(_PACK_ID_RE.fullmatch(raw_pid)) and callable(probe_fn)

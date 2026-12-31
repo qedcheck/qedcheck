@@ -211,7 +211,7 @@ def test_pdf_extraction_vector_zero_residual_legend_outlier_compliance_and_cli(t
     assert [a.atom_kind for a in tamper_res.atoms] == ["PROBE_ENVIRONMENT_OBSTACLE"]
     assert tamper_res.atoms[0].tier == ForensicTier.T4_UNRESOLVED_OR_ENVIRONMENT_OBSTACLE
 
-    # L1-L4 compliance check on PdfForensicsProbePack
+    # compliance check on PdfForensicsProbePack
     comp = verify_probe_pack_compliance(PdfForensicsProbePack(), positive_corpus=pos_corpus, negative_corpus=neg_corpus)
     assert comp.passed is True
     assert all(comp.checks.values()) and len(comp.checks) == 7

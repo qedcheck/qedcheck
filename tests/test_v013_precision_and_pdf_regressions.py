@@ -248,7 +248,7 @@ def test_paired_counterfactual_matrix_issues_1_to_12():
 def test_pdf_extraction_rotated_text_tables_and_stat_clauses(tmp_path):
     pytest.importorskip("pdfplumber")
 
-    # Issue #11: Tall rotated word + full-width line + two-column body must never raise inverted-crop ValueError
+    # Issue #11: Tall rotated word + full-width line + two-column body must never raise inverted crop ValueError
     rot_cmds = [
         "BT /F1 10 Tf 0 -1 1 0 80 720 Tm (" + ("X" * 70) + ") Tj ET",
         "BT /F1 10 Tf 1 0 0 1 30 700 Tm (This full width title line crosses the middle column boundary of the page for sure) Tj ET",

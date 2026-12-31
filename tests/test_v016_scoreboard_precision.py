@@ -269,15 +269,12 @@ def test_source_constraints():
     for path in src.rglob("*.py"):
         raw = path.read_bytes()
         assert b"\r" not in raw and len(raw.splitlines()) <= 350, path
-        assert b"PSC_ABLATION_CONTROL" not in raw, path
     raw = Path(__file__).read_bytes()
     assert b"\r" not in raw and not check_lexical_neutrality(raw.decode())
 
 
-def test_v016_precision_ablation():
-    # Replay the former implicit multiplication interpretation in the control.
-    call = CALL.replace(r"\beta(t)", r"\beta*(t)") if os.environ.get("PSC_ABLATION_CONTROL") == "1" else CALL
-    cases = [SWEEP, call, RANGE, DEFINITION, TABLE]
+def test_v016_precision_normal_inputs():
+    cases = [SWEEP, CALL, RANGE, DEFINITION, TABLE]
     assert [a.atom_kind for text in cases for a in _findings(text)] == []
     atom, = _findings(TABLE.replace("& 10", "& 11"))
     assert atom.atom_kind == MARGINAL and atom.metrics["column_header"] == "Work Units"

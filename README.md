@@ -132,7 +132,7 @@ qedcheck check-pack --pack module:Class
 
 ## Extend & Contribute
 
-- Write a domain `ProbePack` in plain Python (no Lean 4 or SMT2 required): [docs/WRITING_A_PROBE_PACK.md](docs/WRITING_A_PROBE_PACK.md) · [examples/minimal_community_pack/pack.py](examples/minimal_community_pack/pack.py)
+- Write a domain `ProbePack` in plain Python (no Lean 4 or SMT2 required): [examples/minimal_community_pack/pack.py](examples/minimal_community_pack/pack.py)
 - Contributing & false-positive reports: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
 
 ## License

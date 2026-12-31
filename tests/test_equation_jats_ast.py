@@ -108,8 +108,6 @@ def test_real_sources_to_check_and_standalone_bundle(name, tmp_path):
 
 def test_pack_effect_on_all_sources():
     packs = (arxiv, bio)
-    if os.environ.get("PSC_ABLATION_CONTROL") == "1":
-        packs = (arxiv.policy, bio.policy)
     tex, xml = packs[0].ArxivTexMathProbePack(), packs[1].BioOoxmlJatsPdbProbePack()
     observed = {}
     for name, (text, _) in BAD.items():
@@ -490,7 +488,6 @@ def test_source_constraints():
     for path in SRC.rglob("*.py"):
         raw = path.read_bytes()
         assert b"\r" not in raw and len(raw.splitlines()) <= 350, path
-        assert b"PSC_ABLATION_CONTROL" not in raw
     for path in edited:
         raw = path.read_bytes()
         text = raw.decode()

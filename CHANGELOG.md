@@ -9,7 +9,7 @@ All notable changes to `qedcheck` are documented in this file.
 - **Discourse-role, experimental-modality, statistical-polarity, table-condition & report parse-back gates** (`assertion_polarity.py`, `table_ir.py`, `verify_report_projection`): Bibliography/prior-art section exclusion, unmeasured/negated experimental modality abstention, explicit `SE`/`SEM` + positive-significance gating for `mean +/- err` dispersion p-intervals, table operating-condition and value-role compatibility checks (`INCOMPATIBLE_CONDITION_OR_VALUE_ROLE`), and closed-world report projection verification (exact `Fraction` sums, IUPAC formula/entity-alias matching, and filter-predicate integrity).
 
 ### Fixed
-- Propagated half-ULP intervals outward through compound ground-constant bindings. Equation checks now abstain on unary or wrapped calls (`ambiguous_function_call`) and isolate the scope of range variables quantified or defined with `\in`, `:=`, or `\colon`. Table marginal-sum checks skip censored inequalities (e.g., `<0.01`) and wall-clock timings.
+- Propagated half-ULP intervals outward through compound ground constant bindings. Equation checks now abstain on unary or wrapped calls (`ambiguous_function_call`) and isolate the scope of range variables quantified or defined with `\in`, `:=`, or `\colon`. Table marginal-sum checks skip censored inequalities (e.g., `<0.01`) and wall-clock timings.
 
 ## [0.1.5] - 2026-12-29
 

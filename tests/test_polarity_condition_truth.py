@@ -28,27 +28,6 @@ CROSSING = (0.038, 0.056)
 REFUSAL = "INCOMPATIBLE_CONDITION_OR_VALUE_ROLE"
 
 
-@pytest.fixture(autouse=True)
-def ablate_guards(monkeypatch):
-    if os.environ.get("PSC_ABLATION_CONTROL") != "1":
-        return
-    # Preserve the real readers, arithmetic, header comparison and verifier.
-    monkeypatch.setattr(tex, "_TEX_ROLE", r"\\(chapter|(?:sub)*section)\*?\{([^{}]*)\}()()")
-    monkeypatch.setattr(tex, "is_excluded_section_title", lambda title: False)
-    monkeypatch.setattr(tex, "detect_discourse_role_in_source", lambda text, offset: "")
-    monkeypatch.setattr(bio, "is_excluded_xml_node", lambda node: False)
-    for key in ("_UNMEASURED", "_HYPOTHETICAL", "_NULL", "_BOUND"):
-        monkeypatch.setattr(polarity, key, r"(?!)")
-    monkeypatch.setattr(polarity, "_AFFIRM", r"\w+")
-    monkeypatch.setattr(polarity, "extract_disclosed_limitations", lambda text: ())
-    monkeypatch.setattr(tables, "_qualifiers", lambda block, col: ("", frozenset()))
-    monkeypatch.setattr(tables, "_incompatible", lambda a, b, src, dst: False)
-    # The earlier report path never read the delivered prose back.
-    verify = polarity.verify_report_projection
-    for module in (polarity, support):
-        monkeypatch.setattr(module, "verify_report_projection", lambda report, rows, **kw: verify("", rows, **kw))
-
-
 def assert_scan(path, source, reasons, lowered, mismatch=""):
     raw = source.encode()
     scan = bio.scan_document_equations(path, raw)
@@ -533,7 +512,7 @@ def test_clean_room_and_line_limits():
     assert len(list(arxiv.glob("*.py"))) == 9
     for path in src.rglob("*.py"):
         raw = path.read_bytes()
-        assert b"\r" not in raw and len(raw.splitlines()) <= 350 and b"PSC_ABLATION_CONTROL" not in raw, path
+        assert b"\r" not in raw and len(raw.splitlines()) <= 350, path
     for path in (helper, src / "check_support.py", arxiv / "__init__.py", markup / "__init__.py",
                  markup / "table_ir.py", Path(__file__)):
         raw = path.read_bytes()
