@@ -13,6 +13,14 @@ inputs:
     description: "PDF extraction mode: auto, true, or false"
     required: false
     default: "auto"
+  online:
+    description: "Query Crossref/DataCite/OpenAlex for DOIs and arXiv IDs found in input (default false: offline)"
+    required: false
+    default: "false"
+  mailto:
+    description: "Optional contact email for polite Crossref/OpenAlex API pools when online is true (falls back to QEDCHECK_MAILTO)"
+    required: false
+    default: ""
   bundle-out:
     description: "Optional output directory for a standalone verify.py bundle (contains raw copies of inspected files)"
     required: false
@@ -59,18 +67,43 @@ runs:
         EXTRACT_PDF: ${{ inputs.extract-pdf }}
       run: |
         set -euo pipefail
+        shopt -s nocasematch
         NEED_PDF="false"
-        if [ "$EXTRACT_PDF" = "true" ]; then
+        NEED_BIO="false"
+        PRUNE_EXPR=(
+          -type d \(
+            -name .git -o -name .hg -o -name .svn -o -name .venv -o -name venv
+            -o -name node_modules -o -name __pycache__ -o -name .pytest_cache
+            -o -name .mypy_cache -o -name .ruff_cache -o -name dist -o -name build
+            -o -name .tox -o -name .agents -o -name audit-bundle -o -name qedcheck-bundle
+            -o -name '*.bundle'
+          \) -prune
+        )
+        if [[ "$EXTRACT_PDF" == "true" ]]; then
           NEED_PDF="true"
-        elif [ "$EXTRACT_PDF" = "auto" ] && [ -e "$INPUT_PATH" ]; then
-          if [ -f "$INPUT_PATH" ] && [[ "${INPUT_PATH,,}" == *.pdf ]]; then
+        elif [[ "$EXTRACT_PDF" == "auto" ]] && [ -e "$INPUT_PATH" ]; then
+          if [ -f "$INPUT_PATH" ] && [[ "$INPUT_PATH" == *.pdf ]]; then
             NEED_PDF="true"
-          elif [ -d "$INPUT_PATH" ] && find "$INPUT_PATH" -maxdepth 4 -iname "*.pdf" -print -quit | grep -q .; then
+          elif [ -d "$INPUT_PATH" ] && find -H "$INPUT_PATH" -mindepth 1 \( "${PRUNE_EXPR[@]}" \) -o \( -type f -iname "*.pdf" -print -quit \) | grep -q .; then
             NEED_PDF="true"
           fi
         fi
+        if [ -e "$INPUT_PATH" ]; then
+          if [ -f "$INPUT_PATH" ] && [[ "$INPUT_PATH" == *.xlsx || "$INPUT_PATH" == *.xlsm ]]; then
+            NEED_BIO="true"
+          elif [ -d "$INPUT_PATH" ] && find -H "$INPUT_PATH" -mindepth 1 \( "${PRUNE_EXPR[@]}" \) -o \( -type f \( -iname "*.xlsx" -o -iname "*.xlsm" \) -print -quit \) | grep -q .; then
+            NEED_BIO="true"
+          fi
+        fi
+        EXTRA_SPEC=""
         if [ "$NEED_PDF" = "true" ]; then
-          python -m pip install "${ACTION_PATH}[pdf]"
+          EXTRA_SPEC="pdf"
+        fi
+        if [ "$NEED_BIO" = "true" ]; then
+          EXTRA_SPEC="${EXTRA_SPEC:+${EXTRA_SPEC},}bio"
+        fi
+        if [ -n "$EXTRA_SPEC" ]; then
+          python -m pip install "${ACTION_PATH}[${EXTRA_SPEC}]"
         else
           python -m pip install "${ACTION_PATH}"
         fi
@@ -82,12 +115,34 @@ runs:
         INPUT_PATH: ${{ inputs.input-path }}
         PACKS: ${{ inputs.packs }}
         EXTRACT_PDF: ${{ inputs.extract-pdf }}
+        ONLINE: ${{ inputs.online }}
+        MAILTO: ${{ inputs.mailto }}
         BUNDLE_OUT: ${{ inputs.bundle-out }}
         FAIL_ON_DISCREPANCY: ${{ inputs.fail-on-discrepancy }}
       run: |
         set -euo pipefail
+        shopt -s nocasematch
         REPORT_JSON="${RUNNER_TEMP:-/tmp}/qedcheck-report.json"
         CMD=(qedcheck check "$INPUT_PATH" --packs "$PACKS" --extract-pdf "$EXTRACT_PDF" --json)
+        ONLINE_TRIM="${ONLINE:-}"
+        ONLINE_TRIM="${ONLINE_TRIM#"${ONLINE_TRIM%%[![:space:]]*}"}"
+        ONLINE_TRIM="${ONLINE_TRIM%"${ONLINE_TRIM##*[![:space:]]}"}"
+        if [[ "$ONLINE_TRIM" == "true" ]]; then
+          CMD+=(--online)
+        fi
+        RESOLVED_MAILTO="${MAILTO:-}"
+        RESOLVED_MAILTO="${RESOLVED_MAILTO#"${RESOLVED_MAILTO%%[![:space:]]*}"}"
+        RESOLVED_MAILTO="${RESOLVED_MAILTO%"${RESOLVED_MAILTO##*[![:space:]]}"}"
+        if [ -z "$RESOLVED_MAILTO" ]; then
+          ENV_MAILTO="${QEDCHECK_MAILTO:-}"
+          RESOLVED_MAILTO="${ENV_MAILTO#"${ENV_MAILTO%%[![:space:]]*}"}"
+          RESOLVED_MAILTO="${RESOLVED_MAILTO%"${RESOLVED_MAILTO##*[![:space:]]}"}"
+        fi
+        if [ -n "$RESOLVED_MAILTO" ]; then
+          CMD+=(--mailto "$RESOLVED_MAILTO")
+        else
+          unset QEDCHECK_MAILTO
+        fi
         if [ -n "$BUNDLE_OUT" ]; then
           CMD+=(--bundle "$BUNDLE_OUT")
         fi
