@@ -7,6 +7,7 @@ from http.client import IncompleteRead
 import inspect
 import json
 import math
+import os
 import ssl
 import time
 from typing import Any
@@ -24,12 +25,22 @@ HOSTS = frozenset({
     "search.rcsb.org", "data.rcsb.org", "files.rcsb.org", "www.ebi.ac.uk", "ftp.ebi.ac.uk",
     "static-content.springer.com",
 })
-USER_AGENT = "QEDCheck/1.0 (mailto:audit@example.org)"
+USER_AGENT = "QEDCheck/1.0 (+https://github.com/qedcheck/qedcheck)"
 NOT_RETRIEVABLE = "T0_NOT_EXAMINABLE_NOT_RETRIEVABLE"
 TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 DEFAULT_MAX_BYTES = 128 * 1024 * 1024
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_MAX_RETRY_AFTER = 10.0
+
+
+def resolve_mailto(mailto: str | None = None) -> str:
+    val = str(mailto).strip() if mailto is not None else ""
+    return val or str(os.environ.get("QEDCHECK_MAILTO") or "").strip()
+
+
+def build_user_agent(mailto: str | None = None) -> str:
+    email = resolve_mailto(mailto)
+    return f"QEDCheck/1.0 (+https://github.com/qedcheck/qedcheck; mailto:{email})" if email else USER_AGENT
 
 
 def blocked(url: str, reason: str, *, attempts: int = 1, transient: bool = False, **extra: Any) -> dict[str, Any]:
@@ -124,10 +135,11 @@ def fetch_url(
     max_retry_after: float = DEFAULT_MAX_RETRY_AFTER, max_bytes: int = DEFAULT_MAX_BYTES,
     sleep_fn: Callable[[float], Any] | None = None, method: str = "GET",
     data: bytes | None = None, headers: Mapping[str, str] | None = None,
+    mailto: str | None = None,
 ) -> dict[str, Any]:
     validate_url(url)
     limit, pause = max(1, int(max_attempts)), sleep_fn or time.sleep
-    req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json, application/xml, application/octet-stream"}
+    req_headers = {"User-Agent": build_user_agent(mailto), "Accept": "application/json, application/xml, application/octet-stream"}
     if headers:
         req_headers.update({str(k): str(v) for k, v in headers.items()})
     open_fn = opener or default_opener()
@@ -210,5 +222,5 @@ def fetch_json(url: str, *, opener: Any = None, **kwargs: Any) -> dict[str, Any]
 
 
 __all__ = ["DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_BYTES", "DEFAULT_MAX_RETRY_AFTER", "HOSTS", "NOT_RETRIEVABLE",
-           "TRANSIENT_HTTP_CODES", "USER_AGENT", "blocked", "default_opener", "fetch_json", "fetch_safe",
-           "fetch_url", "is_challenge_response", "parse_retry_after", "validate_url"]
+           "TRANSIENT_HTTP_CODES", "USER_AGENT", "blocked", "build_user_agent", "default_opener", "fetch_json",
+           "fetch_safe", "fetch_url", "is_challenge_response", "parse_retry_after", "resolve_mailto", "validate_url"]

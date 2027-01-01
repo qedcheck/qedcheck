@@ -1,18 +1,17 @@
 from __future__ import annotations
 
+import calendar, json, re, time
+from datetime import date
 from hashlib import sha256
 from io import BytesIO
-import json
 from pathlib import Path
-import re
-import time
 from typing import Any
 from urllib.parse import quote, urlencode
 from zipfile import is_zipfile
 
 from ...core.manifest import build_corpus_manifest
 from ...core.schema import RevisionStatus
-from .fetch_transport import HOSTS, NOT_RETRIEVABLE, USER_AGENT, fetch_json, fetch_safe, fetch_url
+from .fetch_transport import HOSTS, NOT_RETRIEVABLE, USER_AGENT, fetch_json, fetch_safe, fetch_url, resolve_mailto
 
 _NONPOLYMER_GQL = (
     "query($id: String!) { entry(entry_id: $id) { rcsb_id "
@@ -26,23 +25,16 @@ _FAIL_STATUSES = frozenset({"FAILED", "PARTIAL", "WAITING_EXTERNAL_WINDOW", NOT_
 _REV_ORDER = (RevisionStatus.RETRACTED, RevisionStatus.EOC, RevisionStatus.CORRECTED, RevisionStatus.OTHER)
 _VAL_BASES = ("https://files.rcsb.org/pub/pdb/validation_reports/", "https://ftp.ebi.ac.uk/pub/databases/pdb/validation_reports/")
 
-def _doi(value: str) -> str:
-    return re.sub(r"^https?://(?:dx\.)?doi\.org/", "", value.strip().casefold()).removeprefix("doi:").strip()
-
-def _doi_slug(doi: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", doi).strip("_") or "doi"
-
-def _dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
+def _doi(value: str) -> str: return re.sub(r"^https?://(?:dx\.)?doi\.org/", "", value.strip().casefold()).removeprefix("doi:").strip()
+def _doi_slug(doi: str) -> str: return re.sub(r"[^A-Za-z0-9._-]+", "_", doi).strip("_") or "doi"
+def _dict(value: Any) -> dict[str, Any]: return value if isinstance(value, dict) else {}
 
 def _year(item: dict[str, Any]) -> int | None:
     for key in ("issued", "published", "published-print", "published-online", "created") if isinstance(item, dict) else ():
         parts = _dict(item.get(key)).get("date-parts")
         if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0] and parts[0][0] is not None:
-            try:
-                return int(parts[0][0])
-            except (TypeError, ValueError):
-                continue
+            try: return int(parts[0][0])
+            except (TypeError, ValueError): continue
     return None
 
 def _work(item: dict[str, Any], source: str) -> dict[str, Any]:
@@ -54,41 +46,30 @@ def _work(item: dict[str, Any], source: str) -> dict[str, Any]:
 
 def _classify_revision(event_type: str, label: str = "") -> RevisionStatus:
     text = f"{event_type} {label}".casefold()
-    if "retract" in text or "withdraw" in text:
-        return RevisionStatus.RETRACTED
-    if ("expression" in text and "concern" in text) or "eoc" in text:
-        return RevisionStatus.EOC
-    if any(tok in text for tok in ("correct", "errat", "corrigend", "addend", "official_update")):
-        return RevisionStatus.CORRECTED
+    if "retract" in text or "withdraw" in text: return RevisionStatus.RETRACTED
+    if ("expression" in text and "concern" in text) or "eoc" in text: return RevisionStatus.EOC
+    if any(tok in text for tok in ("correct", "errat", "corrigend", "addend", "official_update")): return RevisionStatus.CORRECTED
     return RevisionStatus.OTHER if text.strip() else RevisionStatus.NONE
 
 def _fail_status(result: dict[str, Any]) -> str:
-    waiting = bool(result.get("transient")) or str(result.get("reason", "")) in _WAIT_REASONS
-    return "WAITING_EXTERNAL_WINDOW" if waiting else "FAILED"
-
+    return "WAITING_EXTERNAL_WINDOW" if (bool(result.get("transient")) or str(result.get("reason", "")) in _WAIT_REASONS) else "FAILED"
 def _ledger(source: str, status: str, attempts: int, artifacts: list[str], error: str = "") -> dict[str, Any]:
     return {"source": source, "status": status, "attempts": int(attempts), "artifacts": list(artifacts), "error": error}
 
 def _stage_outcome(source: str, attempts: int, artifacts: list[str], failures: list[dict[str, Any]], *, fallback_err: str) -> dict[str, Any]:
-    if not failures:
-        return _ledger(source, "OK", attempts, artifacts)
+    if not failures: return _ledger(source, "OK", attempts, artifacts)
     err = str(failures[0].get("reason", fallback_err))
-    if artifacts:
-        return _ledger(source, "PARTIAL", attempts, artifacts, err)
+    if artifacts: return _ledger(source, "PARTIAL", attempts, artifacts, err)
     status = "WAITING_EXTERNAL_WINDOW" if any(_fail_status(f) == "WAITING_EXTERNAL_WINDOW" for f in failures) else "FAILED"
     return _ledger(source, status, attempts, [], err)
 
 def _overall_status(statuses: set[str], has_artifacts: bool) -> str:
-    if not statuses & _FAIL_STATUSES:
-        return "OK"
-    if has_artifacts or ("OK" in statuses):
-        return "PARTIAL"
+    if not statuses & _FAIL_STATUSES: return "OK"
+    if has_artifacts or ("OK" in statuses): return "PARTIAL"
     return "WAITING_EXTERNAL_WINDOW" if statuses & {"WAITING_EXTERNAL_WINDOW", "PARTIAL"} else NOT_RETRIEVABLE
 
 def _springer_urls(doi: str, count: int) -> list[str]:
-    match = re.fullmatch(r"s(\d+)-(\d{3})-(\d+)-[0-9a-zA-Z]+", doi.split("/", 1)[-1])
-    if match is None:
-        return []
+    if (match := re.fullmatch(r"s(\d+)-(\d{3})-(\d+)-[0-9a-zA-Z]+", doi.split("/", 1)[-1])) is None: return []
     stem = f"{match.group(1)}_{2000 + int(match.group(2))}_{int(match.group(3))}"
     prefix = "https://static-content.springer.com/esm/art%3A" + quote(doi, safe="") + "/MediaObjects/"
     return [f"{prefix}{stem}_MOESM{i}_ESM.xlsx" for i in range(1, count + 1)]
@@ -99,45 +80,73 @@ def _guard(source: str, fn: Any, *args: Any, **kwargs: Any) -> tuple[dict[str, A
     except Exception as exc:
         return _ledger(source, "FAILED", 1, [], f"STAGE_ERROR:{type(exc).__name__}"), [{"stage": source, "reason": type(exc).__name__, "detail": str(exc)}]
 
-def discover_author_corpus(orcid: str | None, author_query: str | None, *, until_date: str = "2026-12-15", opener: Any = None) -> dict[str, Any]:
-    found, exclusions = {}, []
+def _q(base: dict[str, Any], key: str, mailto: str | None) -> str:
+    return urlencode({**base, **({key: email} if (email := resolve_mailto(mailto)) else {})})
+
+def _normalize_until_date(until_date: str | None) -> str | None:
+    if not isinstance(until_date, str) or not (s := until_date.strip()): return None
+    if not (m := re.fullmatch(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?", s)): raise ValueError(f"E_INVALID_UNTIL_DATE:{s}")
+    y, mo = int(m.group(1)), int(m.group(2) or 12)
+    return date(y, mo, int(m.group(3)) if m.group(3) else calendar.monthrange(y, mo)[1]).isoformat()
+
+def _orcid_pub_date(summary: dict[str, Any]) -> str:
+    pd = _dict(summary.get("publication-date"))
+    y = _dict(pd.get("year")).get("value")
+    if not (isinstance(y, (str, int)) and str(y).isdigit()): return ""
+    m, d = _dict(pd.get("month")).get("value") or "1", _dict(pd.get("day")).get("value") or "1"
+    return f"{int(y):04d}-{int(m) if str(m).isdigit() else 1:02d}-{int(d) if str(d).isdigit() else 1:02d}"
+
+def discover_author_corpus(orcid: str | None, author_query: str | None, *, until_date: str | None = None, opener: Any = None, mailto: str | None = None) -> dict[str, Any]:
+    found, exclusions, statuses, until = {}, [], set(), _normalize_until_date(until_date)
     if orcid:
-        for group in (_dict(fetch_json(f"https://pub.orcid.org/v3.0/{quote(orcid)}/works", opener=opener).get("data")).get("group") or ()):
-            summary = _dict((_dict(group).get("work-summary") or [{}])[0])
-            ids = _dict(summary.get("external-ids")).get("external-id") or ()
-            if (doi := next((_doi(x.get("external-id-value", "")) for x in ids if isinstance(x, dict) and x.get("external-id-type", "").casefold() == "doi"), "")):
-                found[doi] = {"doi": doi, "title": _dict(_dict(summary.get("title")).get("title")).get("value", ""), "source": "ORCID"}
-            else:
-                exclusions.append({"source": "ORCID", "reason": "NO_DOI_OR_AMBIGUOUS_WORK"})
+        o_res = fetch_json(f"https://pub.orcid.org/v3.0/{quote(orcid)}/works", opener=opener, mailto=mailto)
+        statuses.add("OK" if o_res["status"] == "OK" else _fail_status(o_res))
+        if o_res["status"] != "OK": exclusions.append({"source": "ORCID", "stage": "orcid_works", **o_res})
+        else:
+            for group in (_dict(o_res.get("data")).get("group") or ()):
+                summary = _dict((_dict(group).get("work-summary") or [{}])[0])
+                ids = _dict(summary.get("external-ids")).get("external-id") or ()
+                if (doi := next((_doi(x.get("external-id-value", "")) for x in ids if isinstance(x, dict) and x.get("external-id-type", "").casefold() == "doi"), "")):
+                    if until and (pdate := _orcid_pub_date(summary)) and pdate > until:
+                        exclusions.append({"source": "ORCID", "reason": "AFTER_UNTIL_DATE", "doi": doi, "pub_date": pdate})
+                    else: found[doi] = {"doi": doi, "title": _dict(_dict(summary.get("title")).get("title")).get("value", ""), "source": "ORCID"}
+                else: exclusions.append({"source": "ORCID", "reason": "NO_DOI_OR_AMBIGUOUS_WORK"})
     if author_query:
-        params = urlencode({"query.author": author_query, "filter": "until-pub-date:" + until_date, "rows": 100, "mailto": "audit@example.org"})
-        for item in (_dict(_dict(fetch_json("https://api.crossref.org/works?" + params, opener=opener).get("data")).get("message")).get("items") or ()):
-            if isinstance(item, dict) and (work := _work(item, "Crossref"))["doi"]:
-                found[work["doi"]] = {**found.get(work["doi"], {}), **work}
-        term = quote(f"({author_query}[Author]) AND ({author_query}[Affiliation])")
-        ids = _dict(_dict(fetch_json(f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=100&term={term}", opener=opener).get("data")).get("esearchresult")).get("idlist") or ()
-        if ids:
-            conv = fetch_json("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?" + urlencode({"ids": ",".join(ids), "format": "json", "email": "audit@example.org"}), opener=opener)
-            if conv["status"] != "OK":
-                exclusions.append({"source": "PubMed", "stage": "pmc_idconv", **conv})
+        params = _q({"query.author": author_query, "rows": 100, **({"filter": "until-pub-date:" + until} if until else {})}, "mailto", mailto)
+        cr_res = fetch_json("https://api.crossref.org/works?" + params, opener=opener, mailto=mailto)
+        statuses.add("OK" if cr_res["status"] == "OK" else _fail_status(cr_res))
+        if cr_res["status"] != "OK": exclusions.append({"source": "Crossref", "stage": "crossref_works", **cr_res})
+        else:
+            for item in (_dict(_dict(cr_res.get("data")).get("message")).get("items") or ()):
+                if isinstance(item, dict) and (work := _work(item, "Crossref"))["doi"]:
+                    found[work["doi"]] = {**found.get(work["doi"], {}), **work}
+        pm_q = {"db": "pubmed", "retmode": "json", "retmax": 100, "term": f"({author_query}[Author]) AND ({author_query}[Affiliation])",
+                **({"datetype": "pdat", "mindate": "0001/01/01", "maxdate": until.replace("-", "/")} if until else {})}
+        pm_res = fetch_json("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?" + urlencode(pm_q), opener=opener, mailto=mailto)
+        if pm_res["status"] != "OK":
+            statuses.add(_fail_status(pm_res)); exclusions.append({"source": "PubMed", "stage": "pubmed_esearch", **pm_res})
+        elif ids := (_dict(_dict(pm_res.get("data")).get("esearchresult")).get("idlist") or ()):
+            conv = fetch_json("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?" + _q({"ids": ",".join(ids), "format": "json"}, "email", mailto), opener=opener, mailto=mailto)
+            statuses.add("OK" if conv["status"] == "OK" else _fail_status(conv))
+            if conv["status"] != "OK": exclusions.append({"source": "PubMed", "stage": "pmc_idconv", **conv})
             for rec in (_dict(conv.get("data")).get("records") or ()):
                 if isinstance(rec, dict) and rec.get("doi"):
-                    doi = _doi(rec["doi"])
-                    found[doi] = {**found.get(doi, {}), "doi": doi, "source": "PubMed", "pmid": rec.get("pmid")}
-                else:
-                    exclusions.append({"source": "PubMed", "reason": "NO_DOI_OR_AMBIGUOUS_RECORD", "record": rec})
-    return {"status": "OK", "targets": sorted(found.values(), key=lambda x: x["doi"]), "exclusions": exclusions, "until_date": until_date}
+                    doi = _doi(rec["doi"]); found[doi] = {**found.get(doi, {}), "doi": doi, "source": "PubMed", "pmid": rec.get("pmid")}
+                else: exclusions.append({"source": "PubMed", "reason": "NO_DOI_OR_AMBIGUOUS_RECORD", "record": rec})
+        else: statuses.add("OK")
+    overall = _overall_status(statuses, bool(found)) if statuses else "OK"
+    return {"status": overall, "targets": sorted(found.values(), key=lambda x: x["doi"]), "exclusions": exclusions, "until_date": until}
 
-def select_matched_controls(target_dois: list[dict[str, Any]], *, seed: str, per_target: int = 3, exclude_author_tokens: tuple[str, ...] = (), opener: Any = None) -> list[dict[str, Any]]:
+def select_matched_controls(target_dois: list[dict[str, Any]], *, seed: str, per_target: int = 3, exclude_author_tokens: tuple[str, ...] = (), opener: Any = None, mailto: str | None = None) -> list[dict[str, Any]]:
     selected, used = [], set()
     targets, excluded = {_doi(t["doi"]) for t in target_dois}, tuple(t.casefold() for t in exclude_author_tokens if t)
     for target in target_dois:
         doi, year = _doi(target["doi"]), target.get("year")
         if not target.get("issn") or year is None:
             continue
-        params = urlencode({"filter": f"issn:{target['issn'][0]},from-pub-date:{year - 1}-01-01,until-pub-date:{year + 1}-12-31", "rows": 100, "mailto": "audit@example.org"})
+        params = _q({"filter": f"issn:{target['issn'][0]},from-pub-date:{year - 1}-01-01,until-pub-date:{year + 1}-12-31", "rows": 100}, "mailto", mailto)
         target_authors, candidates = {a.casefold() for a in target.get("authors", [])}, []
-        for item in (_dict(_dict(fetch_json("https://api.crossref.org/works?" + params, opener=opener).get("data")).get("message")).get("items") or ()):
+        for item in (_dict(_dict(fetch_json("https://api.crossref.org/works?" + params, opener=opener, mailto=mailto).get("data")).get("message")).get("items") or ()):
             work = _work(item, "Crossref") if isinstance(item, dict) else {"doi": "", "title": "", "year": None, "authors": []}
             authors = {a.casefold() for a in work["authors"]}
             if work["doi"] and work["title"] and work["year"] is not None and work["doi"] not in targets | used and not target_authors & authors and not any(t in " ".join(authors) for t in excluded):
@@ -168,7 +177,7 @@ def _collect_cr_events(entries: Any, doi: str, predicate: str, source_ref: str,
             seen_corr.setdefault(str(corr.get("DOI") or json.dumps(corr, sort_keys=True)), corr)
 
 def _stage_crossref(doi: str, record_file: Any, tkw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    works_url = "https://api.crossref.org/works/" + quote(doi, safe="") + "?mailto=audit@example.org"
+    works_url = "https://api.crossref.org/works/" + quote(doi, safe="") + (f"?{urlencode({'mailto': em})}" if (em := resolve_mailto(tkw.get("mailto"))) else "")
     res = fetch_json(works_url, **tkw)
     attempts = int(res.get("attempts", 1))
     if res["status"] != "OK":
@@ -181,7 +190,7 @@ def _stage_crossref(doi: str, record_file: Any, tkw: dict[str, Any]) -> tuple[di
         paper_meta = {**_work({**raw_msg, "DOI": raw_msg.get("DOI") or doi}, "Crossref"), "doi": doi}
         for rel_field in ("updated-by", "updates"):
             _collect_cr_events(raw_msg.get(rel_field), doi, rel_field, cr_name, relations, seen_corr)
-        upd_url = "https://api.crossref.org/works?" + urlencode({"filter": "updates:" + doi, "rows": 10, "mailto": "audit@example.org"})
+        upd_url = "https://api.crossref.org/works?" + _q({"filter": "updates:" + doi, "rows": 10}, "mailto", tkw.get("mailto"))
         updates = fetch_json(upd_url, **tkw)
         attempts += int(updates.get("attempts", 1))
         if updates["status"] != "OK":
@@ -201,7 +210,7 @@ def _stage_crossref(doi: str, record_file: Any, tkw: dict[str, Any]) -> tuple[di
     return _ledger("crossref", stage_status, attempts, cr_artifacts, err), paper_meta, dedup_rel, list(seen_corr.values()), exclusions
 
 def _stage_pmc_jats(doi: str, record_file: Any, tkw: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    ids = fetch_json("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?" + urlencode({"ids": doi, "format": "json", "email": "audit@example.org"}), **tkw)
+    ids = fetch_json("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?" + _q({"ids": doi, "format": "json"}, "email", tkw.get("mailto")), **tkw)
     attempts = int(ids.get("attempts", 1))
     if ids["status"] != "OK":
         return _ledger("pmc_jats", _fail_status(ids), attempts, [], str(ids.get("reason", "PMC_IDCONV_FAILED"))), [{"stage": "pmc_idconv", **ids}]
@@ -257,8 +266,7 @@ def _stage_rcsb_structures(doi: str, record_file: Any, tkw: dict[str, Any]) -> t
         return _stage_outcome("rcsb_structures", max(1, attempts), artifacts, failures, fallback_err="RCSB_FAILED"), pdb_ids, emdb_pairs, exclusions
 
 def _stage_rcsb_nonpolymer(doi: str, pdb_ids: list[str], enabled: bool, record_file: Any, tkw: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    if not enabled or not pdb_ids:
-        return _ledger("rcsb_nonpolymer", "SKIPPED", 0, [], "" if enabled else "DISABLED"), []
+    if not enabled or not pdb_ids: return _ledger("rcsb_nonpolymer", "SKIPPED", 0, [], "" if enabled else "DISABLED"), []
     attempts, artifacts, failures, exclusions = 0, [], [], []
     for pdb_id in pdb_ids:
         body = json.dumps({"query": _NONPOLYMER_GQL, "variables": {"id": pdb_id.upper()}}).encode("utf-8")
@@ -271,23 +279,17 @@ def _stage_rcsb_nonpolymer(doi: str, pdb_ids: list[str], enabled: bool, record_f
     return _stage_outcome("rcsb_nonpolymer", attempts, artifacts, failures, fallback_err="NONPOLYMER_FAILED"), exclusions
 
 def _stage_emdb(doi: str, emdb_pairs: list[tuple[str, str]], record_file: Any, tkw: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    if not emdb_pairs:
-        return _ledger("emdb", "SKIPPED", 0, [], "NO_EMDB_IDS"), []
+    if not emdb_pairs: return _ledger("emdb", "SKIPPED", 0, [], "NO_EMDB_IDS"), []
     attempts, artifacts, failures, exclusions = 0, [], [], []
     for emdb_id, pdb_id in dict(reversed(emdb_pairs)).items():
-        res = fetch_json(f"https://www.ebi.ac.uk/emdb/api/entry/{quote(emdb_id)}", **tkw)
-        attempts += int(res.get("attempts", 1))
-        if res["status"] == "OK":
-            artifacts.append(record_file(f"{emdb_id}.json", res["bytes"], "emdb_entry", paper_doi=doi, pdb_ids=[pdb_id.upper()], emdb_ids=[emdb_id], provenance={"source": "emdb"}))
-        else:
-            failures.append(res), exclusions.append({"stage": "emdb_entry", **res})
+        res = fetch_json(f"https://www.ebi.ac.uk/emdb/api/entry/{quote(emdb_id)}", **tkw); attempts += int(res.get("attempts", 1))
+        if res["status"] == "OK": artifacts.append(record_file(f"{emdb_id}.json", res["bytes"], "emdb_entry", paper_doi=doi, pdb_ids=[pdb_id.upper()], emdb_ids=[emdb_id], provenance={"source": "emdb"}))
+        else: failures.append(res), exclusions.append({"stage": "emdb_entry", **res})
     return _stage_outcome("emdb", attempts, artifacts, failures, fallback_err="EMDB_FAILED"), exclusions
 
 def _stage_publisher_supplements(doi: str, max_moesm: int, record_file: Any, tkw: dict[str, Any], *, has_opener: bool) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    if not doi.startswith("10.1038/"):
-        return _ledger("publisher_supplements", "SKIPPED", 0, [], "NON_SPRINGER_DOI"), []
-    if not (urls := _springer_urls(doi, max_moesm)):
-        return _ledger("publisher_supplements", "SKIPPED", 0, [], "legacy_non_s_doi_no_esm_pattern"), [{"reason": "legacy_non_s_doi_no_esm_pattern", "doi": doi}]
+    if not doi.startswith("10.1038/"): return _ledger("publisher_supplements", "SKIPPED", 0, [], "NON_SPRINGER_DOI"), []
+    if not (urls := _springer_urls(doi, max_moesm)): return _ledger("publisher_supplements", "SKIPPED", 0, [], "legacy_non_s_doi_no_esm_pattern"), [{"reason": "legacy_non_s_doi_no_esm_pattern", "doi": doi}]
     attempts, artifacts, failures, exclusions = 0, [], [], []
     for url in urls:
         res = fetch_safe(url, **tkw); attempts += int(res.get("attempts", 1))
@@ -299,9 +301,9 @@ def _stage_publisher_supplements(doi: str, max_moesm: int, record_file: Any, tkw
     return _stage_outcome("publisher_supplements", attempts, artifacts, failures, fallback_err="SPRINGER_FAILED"), exclusions
 
 def fetch_paper_official(doi: str, cas_dir: str | Path, *, max_moesm: int = 15, opener: Any = None, include_nonpolymer: bool = True,
-                         max_attempts: int = 3, sleep_fn: Any = None, backoff_base: float = 0.5, max_retry_after: float = 10.0, corpus_id: str = "") -> dict[str, Any]:
+                         max_attempts: int = 3, sleep_fn: Any = None, backoff_base: float = 0.5, max_retry_after: float = 10.0, corpus_id: str = "", mailto: str | None = None) -> dict[str, Any]:
     doi, cas_root = _doi(doi), Path(cas_dir)
-    tkw = {"opener": opener, "max_attempts": max_attempts, "sleep_fn": sleep_fn, "backoff_base": backoff_base, "max_retry_after": max_retry_after}
+    tkw = {"opener": opener, "max_attempts": max_attempts, "sleep_fn": sleep_fn, "backoff_base": backoff_base, "max_retry_after": max_retry_after, "mailto": mailto}
     artifacts, file_meta = {}, {}
     def record_file(rel_path: str, raw: bytes, kind: str, **meta: Any) -> str:
         blob = cas_root / "blobs" / "sha256" / sha256(raw).hexdigest()

@@ -8,6 +8,7 @@
 
 > **Try Live in Browser (0 install, 0 bytes stored):** [https://qed.signalpassai.com](https://qed.signalpassai.com) — paste any `arXiv ID` or `GitHub repo` (`owner/repo`), or view a [1-click live evaluation-harness bug demo (`OpenPhysics-Bench`)](https://qed.signalpassai.com/?scan=OpenRSI-Foundation%2Fopenphysics-bench).
 > **Paper & 31 Signed Z3 + Lean 4.37.1 Dossiers:** [`arXiv:2612.38572`](https://arxiv.org/abs/2612.38572) · [`qedcheck/ai-scientist-audit-2026`](https://github.com/qedcheck/ai-scientist-audit-2026)
+> *Note: `Lean 4.37.1` refers to the external paper dossier repository (`ai-scientist-audit-2026`), whereas this repository's `obligations.py` pins `leanprover/lean4:v4.14.0` and does not ship a `Dockerfile`.*
 
 Formal theorem provers verify that conclusions follow from premises. **`QEDCheck` checks whether the empirical numbers in your manuscript actually match its tables, denominators, formulas, and citations.**
 
@@ -36,12 +37,12 @@ qedcheck check examples/demo/stats.tex
 Example terminal output on `examples/demo/stats.tex` (containing a denominator mismatch `91.49%` under `N = 52`, a mean GRIM mismatch, a Statcheck p-value conflict, and a table total mismatch):
 
 ```text
-qedcheck 0.1.0 - 1 file(s) inspected (arxiv_tex_math) in 0.01s
+qedcheck 0.1.6 - 1 file(s) inspected (arxiv_tex_math) in 0.01s
 
-  x stats.tex:L3@27:29  [GRIM_RATE_INCONSISTENCY]  Reported 91.49% with declared N=52 has no integer numerator (nearest: 47/52=90.38%, 48/52=92.31%)
-  x stats.tex:L4@19:21  [GRIM_MEAN_INCONSISTENCY]  Mean 3.45 has no integer sum for N=12 (tolerance +/-1/200)
-  x stats.tex:L4@43:65  [STATCHECK_PVALUE_INCONSISTENCY]  t(18.0)=2.1, p = 0.001 conflicts with recomputed p in [0.04917, 0.05079]
-  x stats.tex:L11@10:14  [TABLE_MARGINAL_SUM_DISCREPANCY]  Recomputed sum 30 differs from reported 35 (tol +/-1.5)
+  x stats.tex:L4@20:22  [GRIM_MEAN_INCONSISTENCY]  Mean 3.45 has no integer sum for N=12 (tolerance +/-1/200)
+  x stats.tex:L9@12:16  [TABLE_MARGINAL_SUM_DISCREPANCY]  Recomputed sum 30 differs from reported 35 (tol +/-3/20)
+  x stats.tex:L4@44:67  [STATCHECK_PVALUE_INCONSISTENCY]  t(18.0)=2.1, p = 0.001 conflicts with recomputed p in [0.0496, 0.05058]
+  x stats.tex:L3@28:30  [GRIM_RATE_INCONSISTENCY]  Reported 91.49% with declared N=52 has no integer numerator (nearest: 47/52=90.38%, 48/52=92.31%)
 
 Status: DISCREPANCY (4 discrepancy(s), 2 obligation(s), formal replay: not run)
 ```
@@ -103,7 +104,7 @@ permissions:
 
 steps:
   - uses: actions/checkout@v4
-  - uses: qedcheck/qedcheck@v0.1.1
+  - uses: qedcheck/qedcheck@v0.1.6
     with:
       input-path: "paper"
       extract-pdf: "auto"
