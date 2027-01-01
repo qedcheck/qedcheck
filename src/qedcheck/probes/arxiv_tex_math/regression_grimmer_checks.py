@@ -7,7 +7,7 @@ from ...core.extractors import extract_token
 from ...core.obligations import compute_decimal_scale
 from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, SourceLocator
 from ...stats_context import ci_normal_z_declared, is_continuous_grim_header, is_continuous_grim_prose, is_non_arithmetic_mean, scalar_null_beta
-from .table_stats_checks import (_FLOAT_END, _GRIM_M_HDR_RE, _GRIM_N_HDR_RE, _GRIM_UNIT_RE, _INT_N_END, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment, _tex_loc)
+from .table_stats_checks import (_FLOAT_END, _GRIM_M_HDR_RE, _GRIM_N_HDR_RE, _GRIM_UNIT_RE, _INT_N_END, _atom_hash, _dec_places, _header_group, _parse_tables, _strip_tex_comment, _tex_loc)
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _CI_NUM_END = r"(?![0-9eE]|\.\d|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])))"
 _PLAIN_NUM_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
@@ -273,12 +273,19 @@ def scan_regression_consistency(rel_path: str, raw_bytes: bytes) -> tuple[list[E
                 est_i, se_i, is_rat = _pick_est_se(cj)
                 if emb_est is not None: est_i = (emb_est, Fraction(emb_est), loc_emb)
                 else:
-                    candidates = [p for p in pt_cols if abs(p - cj) == 1 and p < len(row)]
-                    intermediate = hdrs[cj - 1].text if cj >= 1 else ""
-                    skippable = _SE_HDR_RE.fullmatch(intermediate) or _SD_HDR_RE.fullmatch(intermediate) or _T_HDR_RE.fullmatch(intermediate) or re.fullmatch(r"p(?:-?value|val)?", intermediate, re.I)
-                    if not candidates and cj >= 2 and skippable and cj - 2 in pt_cols:
-                        candidates = [cj - 2]
-                    pj = candidates[0] if len(candidates) == 1 else None
+                    tag = _header_group(hdrs[cj].text)
+                    tagged = [p for p in pt_cols if tag and _header_group(hdrs[p].text) == tag]
+                    if len(tagged) == 1:
+                        pj = tagged[0]
+                    elif cj > 0 and cj - 1 in pt_cols:
+                        pj = cj - 1
+                    else:
+                        candidates = []
+                        intermediate = hdrs[cj - 1].text if cj >= 1 else ""
+                        skippable = _SE_HDR_RE.fullmatch(intermediate) or _SD_HDR_RE.fullmatch(intermediate) or _T_HDR_RE.fullmatch(intermediate) or re.fullmatch(r"p(?:-?value|val)?", intermediate, re.I)
+                        if cj >= 2 and skippable and cj - 2 in pt_cols:
+                            candidates = [cj - 2]
+                        pj = candidates[0] if len(candidates) == 1 else None
                     est_i = (row[pj].raw_token, row[pj].val, row[pj].locator) if pj is not None and pj < len(row) and row[pj].val is not None and row[pj].raw_token and not row[pj].had_pct and not row[pj].had_dollar else None
                 is_95 = "95" in hdrs[cj].text and not any(x in hdrs[cj].text for x in ("90", "80", "99"))
                 _emit_ci_checks(rel_path, f"t{t_idx}r{r_idx}c{cj}", lo_tok, Fraction(lo_tok), loc_lo, hi_tok, Fraction(hi_tok), loc_hi, est_i, se_i, is_95=is_95, is_ratio=is_rat, atoms=atoms, obs=obs)

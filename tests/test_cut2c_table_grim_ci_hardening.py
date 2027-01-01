@@ -333,7 +333,7 @@ def test_population_share_and_residual_all_others_still_sum_to_100():
 
 
 def test_count_denominator_abstention_requires_varying_n_and_all_rows():
-    constant = b"Group,N,Count,Share\nA,100,40,40%\nB,100,50,50%\nC,100,20,20%\n"
+    constant = b"Group,N,Count,Share\nA,100,40,40%\nB,100,50,50%\nC,100,10,20%\n"
     atom, = _arithmetic(constant, "constant_n.csv")
     assert atom.atom_kind == "TABLE_PERCENTAGE_SUM_DISCREPANCY"
     not_all = b"Group,N,Count,Share\nA,50,20,40%\nB,100,50,50%\nC,200,20,20%\n"
@@ -346,3 +346,34 @@ def test_csv_percentage_guard_ignores_excluded_total_column():
     atom, = _arithmetic(raw, "excluded_total.csv")
     assert atom.atom_kind == "TABLE_PERCENTAGE_SUM_DISCREPANCY"
     assert atom.metrics["actual_sum"] == "110"
+
+
+def test_r2_repeated_ci_blocks_use_immediately_left_estimate():
+    raw = b"Term,Estimate (A),95% CI (A),Estimate (B),95% CI (B)\nX,0.834,\"[0.491, 0.514]\",0.50,\"[0.45, 0.55]\"\n"
+    atoms, obligations = scan_regression_consistency("repeated_ci.csv", raw)
+    atom, = (a for a in atoms if a.atom_kind == "CONFIDENCE_INTERVAL_CONTAINMENT_DISCREPANCY")
+    assert atom.metrics["estimate"] == "0.834"
+    _roundtrip(raw, atoms, obligations)
+
+
+def test_r2_single_n_ignores_mean_descriptor_mismatch():
+    raw = b"Group,N (participants),Mean (Likert)\nG,12,3.45\n"
+    atoms, obligations = scan_grim_inconsistencies("descriptor.csv", raw)
+    assert len(atoms) == 1 and atoms[0].metrics["n"] == 12
+    _roundtrip(raw, atoms, obligations)
+
+
+def test_r2_rate_pairing_ignores_unit_and_denominator_descriptors():
+    single = b"Group,N (participants),Responded (%)\nG,52,91.49%\n"
+    atoms = scan_rate_grim_inconsistencies("descriptor_rate.csv", single)
+    assert len(atoms) == 1 and atoms[0].metrics["n"] == 52
+    _roundtrip(single, atoms)
+    multiple = b"Group,N (A),Responded (%),N (B),Responded (%)\nG,47,51.06%,52,91.49%\n"
+    atoms = scan_rate_grim_inconsistencies("descriptor_rates.csv", multiple)
+    assert len(atoms) == 1 and atoms[0].metrics["n"] == 52
+    _roundtrip(multiple, atoms)
+
+
+def test_r2_equal_n_independent_slices_reconcile_all_rows():
+    independent = b"Clinic,N,Count,Share\nA,100,20,20%\nB,100,40,40%\nC,100,50,50%\n"
+    assert _arithmetic(independent, "independent_clinics.csv") == []
