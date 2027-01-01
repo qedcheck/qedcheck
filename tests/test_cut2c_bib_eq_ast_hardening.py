@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 
 from qedcheck import api
@@ -133,7 +136,7 @@ def _tex_equation(text: str):
     r"task-level acceptance by $9/948=0.95$ percentage points.",
     r"task-level acceptance by $9/948=0.95$\%.",
     r"task-level acceptance by $9/948=0.95$ percent.",
-    r"$x=0$, the compared identities evaluate to $49=0$ and $49=49$, respectively, a discrepancy.",
+    r"$x=0$, the compared identities evaluate to $49=0$ and $49=49$, respectively. The discrepancy arises here.",
     r"The construction yields the false $1=2$.",
 ])
 def test_equation_context_false_positives_are_suppressed(text):
@@ -287,3 +290,59 @@ def test_outcome_receivers_and_check_keys_remain_fail_open(code):
 def test_macro_definition_concrete_placeholder_still_flags():
     result = _api_probe("paper.tex", r"\newcommand{\paperdoi}{\doi{10.1234/XXXX}}")
     assert [a.atom_kind for a in result.atoms] == ["INVALID_OR_PLACEHOLDER_DOI"]
+
+
+def test_text_guards_parses_as_python_310():
+    path = Path(__file__).resolve().parents[1] / "src/qedcheck/text_guards.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path), feature_version=(3, 10))
+    assert isinstance(tree, ast.Module) and tree.body
+
+
+@pytest.mark.parametrize("text,expected", [
+    (r"$1/3=0.34$", 1),
+    (r"$1/3=33.4$ percent", 1),
+    (r"$1/3=33$ percent", 0),
+    (r"$\frac{2}{7} \times 2425.59 + 2.22 = 695$", 0),
+])
+def test_integer_only_additional_half_ulp(text, expected):
+    result = _api_probe("paper.tex", text)
+    hits = [a for a in result.atoms if a.atom_kind == "EQUATION_CONSISTENCY_MISMATCH"]
+    assert len(hits) == expected
+
+
+def test_false_positive_rate_is_not_reductio_context():
+    result = _api_probe("paper.tex", r"Our false positive rate is $12/40=0.60$.")
+    assert [a.atom_kind for a in result.atoms] == ["EQUATION_CONSISTENCY_MISMATCH"]
+
+
+def test_display_formula_does_not_merge_conflicting_sibling_bindings():
+    body = "<sec><p>For group A, n=100.</p><disp-formula>n/2=50</disp-formula><p>For group B, n=50.</p></sec>"
+    result = _api_probe("article.nxml", f"<article>{body}</article>", "bio_ooxml_jats_pdb")
+    assert result.atoms == ()
+
+
+def test_retrospective_discrepancy_subject_is_explicit():
+    original = r"$x=0$, the compared identities evaluate to $49=0$ and $49=49$, respectively. The discrepancy arises here."
+    assert _tex_equation(original).atoms == ()
+    result = _api_probe("paper.tex", r"Our rate is $12/40=0.60$. We prove the next theorem by contradiction.")
+    assert [a.atom_kind for a in result.atoms] == ["EQUATION_CONSISTENCY_MISMATCH"]
+
+
+def test_tex_comment_is_not_percentage_suffix():
+    result = _api_probe("paper.tex", r"We measured $1/3=0.33$ % rounded to two decimals")
+    assert result.atoms == ()
+
+
+def test_compound_config_receiver_and_outcome_receiver_controls():
+    assert _api_probe("eval.py", 'validation_options.get("check_success", True)').atoms == ()
+    for code in (
+        'total = sum(r.get("check_passed", True) for r in results)',
+        'total = sum(policy_result.get("success", True) for _ in results)',
+    ):
+        result = _api_probe("eval.py", code)
+        assert "CODE_METRIC_DEFAULT_SUCCESS_BIAS" in [a.atom_kind for a in result.atoms]
+
+
+def test_parameterized_macro_doi_body_is_ignored():
+    result = _api_probe("paper.tex", r"\newcommand{\linkdoi}[1]{\doi{\detokenize{#1}}}")
+    assert result.atoms == ()

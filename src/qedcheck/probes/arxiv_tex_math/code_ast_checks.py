@@ -99,7 +99,7 @@ def _is_outcome_key(raw_key: str) -> bool:
     stripped = raw_key.strip(); kl, kt = stripped.lower(), set(_ident_tokens(stripped))
     return kl in _OUTCOME_KEYS or bool(kt & _OUTCOME_TOKS) or kl == "match" or ({"exact", "match"} <= kt)
 
-_CONFIG_RECV = frozenset({"config", "cfg", "spec", "opts", "options", "settings", "params", "args", "kwargs", "inputs", "runtime", "hyperparams", "flags", "policy_cfg", "policy_config"})
+_CONFIG_RECV = frozenset({"config", "cfg", "spec", "opts", "options", "settings", "params", "args", "kwargs", "inputs", "runtime", "hyperparams", "flags"})
 _OPTION_KEY = re.compile(r"(?:_only$|^expect_|^early_stop_|(?:^|_)keep_|^resume_|^filter_|^require_|^allow_|^use_|^enable_|^disable_|^include_|^exclude_|^log_|^save_|^show_|^print_|^skip_|^stop_on_|(?:^|_)on_success$|(?:^|_)after_success$|^can_|^should_)", re.IGNORECASE)
 def _config_receiver(node: ast.expr) -> bool:
     parts: list[str] = []
@@ -111,8 +111,8 @@ def _config_receiver(node: ast.expr) -> bool:
             if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str): parts.append(node.slice.value)
             node = node.value
     if isinstance(node, ast.Name): parts.append(node.id)
-    if parts and parts[0].casefold().endswith(("_result", "_output", "_eval", "_record", "_entry", "_item", "_row")): return False
-    return any((p := part.casefold()) in _CONFIG_RECV or p.endswith(("_config", "_cfg", "_spec")) for part in parts)
+    if parts and parts[0].casefold().endswith(("_result", "_results", "_output", "_outputs", "_eval", "_record", "_entry", "_item", "_row")): return False
+    return any(set(_ident_tokens(part)) & _CONFIG_RECV for part in parts)
 def _fail_closed_key(raw_key: str, negated: bool) -> bool:
     toks = set(_ident_tokens(raw_key))
     return negated and bool(toks & {"attack", "exploit", "adversarial", "callback", "jailbreak"} and toks & {"success", "succeeded", "successful", "jailbreak"})

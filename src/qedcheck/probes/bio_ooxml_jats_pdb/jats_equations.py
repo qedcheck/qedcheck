@@ -21,8 +21,7 @@ def _ground_const(expr):
     pending = [expr]
     while pending:
         node = pending.pop()
-        if isinstance(node, (Sym, Sum)):
-            return None
+        if isinstance(node, (Sym, Sum)): return None
         pending.extend(v for v in vars(node).values() if isinstance(v, Expr))
     return eval_expr_interval(expr, {})[0]
 
@@ -78,10 +77,12 @@ class _Document:
         env = {}
         base = [(), *(scope[:i] for i in range(1, len(scope)+1))]
         local = bool(scope and isinstance(scope[-1], tuple) and scope[-1][0] == "p")
-        keys = base if local else [k for k in self.bindings if k and isinstance(k[-1], tuple) and k[-1][0] == "p" and k[:-1] in base] + base
+        paragraphs = [] if local else [k for k in self.bindings if k and isinstance(k[-1], tuple) and k[-1][0] == "p" and k[:-1] in base]
+        ambiguous = {n for k in paragraphs for n, v in self.bindings[k].items() if any(v != self.bindings[other].get(n, v) for other in paragraphs)}
+        keys = base if local else paragraphs + base
         for key in keys:
             for name, values in self.bindings.get(key, {}).items():
-                if not values or len(values) != 1:
+                if not values or len(values) != 1 or name in ambiguous:
                     env.pop(name, None)
                 else:
                     env[name], = values
@@ -100,11 +101,11 @@ class _Document:
             if scope not in scopes:
                 scopes[scope] = self._environment(scope)
             left, right = (eval_expr_interval(t, scopes[scope])[0] for t in (eq.lhs, eq.rhs))
-            _, percentage = equation_local_context(self.raw, entry.locator.coord)
+            _, percentage = equation_local_context(self.raw, entry.locator.coord, self.fmt == "latex")
             if left is None or right is None: continue
             if percentage: left = (100 * left[0], 100 * left[1])
             rhs_raw = eq.rhs.raw if isinstance(eq.rhs, RatConst) else ""
-            if rhs_raw and _fractional(eq.lhs) and (half := display_half_ulp(rhs_raw)):
+            if right[0] == right[1] and rhs_raw and _fractional(eq.lhs) and (half := display_half_ulp(rhs_raw)):
                 right = (right[0] - half, right[1] + half)
             if not (left[1] < right[0] or right[1] < left[0]):
                 continue
@@ -142,8 +143,7 @@ def _span(text, a, b, offsets=None):
     anchor = "\n".join(text[start:offsets[last] if last < len(offsets) else None].splitlines()).strip()
     return anchor, first, f"L{first}-L{last}"
 
-def _offsets(text):
-    return [0, *(m.end() for m in re.finditer(r"\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]", text))]
+def _offsets(text): return [0, *(m.end() for m in re.finditer(r"\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]", text))]
 
 _VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 

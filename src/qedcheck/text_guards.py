@@ -52,8 +52,10 @@ _CLICK_PRE_RE = re.compile(r"(?i:\b(?:click|press|tap)(?:ing)?\s+(?:the\s+)?)$")
 _CLICK_POST_RE = re.compile(r"^\s*(?i:(?:icon|button|key|for\s+help\b))")
 _DOI_TITLE_TOKEN = re.compile(r"[^\s.,\x3b:!?\"'()\[\]_\-\u2010\u2011\u2012\u2013\u2014\u2212]+", re.UNICODE)
 _TITLE_VARIANT_STOP = frozenset({"a", "an", "and", "based", "for", "from", "in", "of", "on", "the", "to", "via", "with"})
-_EQUATION_COUNTEREXAMPLE_RE = re.compile(r"\b(?:discrepanc\w*|contradiction|counterexample|false|inconsistent|bug)\b|\bfails?\s+to\s+hold\b", re.I)
+_EQUATION_COUNTEREXAMPLE_RE = re.compile(r"\b(?:discrepanc\w*|contradiction|counterexample|inconsistent|bug)\b|\bfails?\s+to\s+hold\b|\bfalse\s+(?:identity|equality|equation)\b|\byields?\s+(?:the\s+)?false\b", re.I)
 _EQUATION_PERCENTAGE_RE = re.compile(r"\s*(?:\\?%|percent(?:age\s+points?)?\b)", re.I)
+_TEX_PERCENTAGE_RE = re.compile(r"\s*(?:\\%|percent(?:age\s+points?)?\b)", re.I)
+_RETROSPECTIVE_RE = re.compile(r"^\s*(?:This|The|Such)\s+(?:discrepancy|contradiction|mismatch|conflict)\b")
 _PARAGRAPH_RE = re.compile(r"<(?:[\w.-]+:)?p\b[^>]*>.*?</(?:[\w.-]+:)?p\s*>", re.I | re.S)
 _SENTENCE_END_RE = re.compile(r"\.\s|\n\n")
 _SOURCE_CACHE = None
@@ -94,7 +96,7 @@ def _position(raw: bytes, coord: str):
     if line_no > len(offsets): return None
     return offsets[line_no - 1] + a, offsets[line_no - 1] + b
 
-def _equation_local_context(raw: bytes, coord: str) -> tuple[bool, bool]:
+def _equation_local_context(raw: bytes, coord: str, tex: bool = False) -> tuple[bool, bool]:
     if (pos := _position(raw, coord)) is None: return False, False
     text, _, _ = _source(raw)
     a, b = pos
@@ -102,7 +104,7 @@ def _equation_local_context(raw: bytes, coord: str) -> tuple[bool, bool]:
     tail = text[b:b + 240]
     end = _SENTENCE_END_RE.search(tail)
     window = text[lo:b + (end.start() + 1 if end else len(tail))]
-    return bool(_EQUATION_COUNTEREXAMPLE_RE.search(window)), bool(_EQUATION_PERCENTAGE_RE.match(tail))
+    return bool(_EQUATION_COUNTEREXAMPLE_RE.search(window) or (end and _RETROSPECTIVE_RE.match(tail[end.end():]))), bool((_TEX_PERCENTAGE_RE if tex else _EQUATION_PERCENTAGE_RE).match(tail))
 
 def _paragraph_index(raw: bytes, coord: str = "", name: str = "", value: str = ""):
     text, _, paragraphs = _source(raw)
@@ -110,14 +112,12 @@ def _paragraph_index(raw: bytes, coord: str = "", name: str = "", value: str = "
         if (pos := _position(raw, coord)) is None: return None
         return next((i for i, (a, b) in enumerate(paragraphs) if a <= pos[0] < b), None)
     if name:
-        pattern = rf"\\?{re.escape(name.lstrip(chr(92)))}\s*=\s*{re.escape(value) if value else r'[^\s<]+'}"
+        pattern = rf"\\?{re.escape(name.lstrip(chr(92)))}\s*=\s*" + (re.escape(value) if value else r"[^\s<]+")
         return next((i for i, (a, b) in enumerate(paragraphs) if re.search(pattern, text[a:b])), None)
     return None
 
 def _display_half_ulp(raw: str) -> Fraction:
-    if "e" in raw.lower() or not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", raw): return Fraction(0)
-    places = len(raw.split(".", 1)[1]) if "." in raw else 0
-    return Fraction(1, 2 * 10**places)
+    return Fraction(1, 2) if re.fullmatch(r"[+-]?\d+", raw) else Fraction(0)
 
 canonical_title_tokens = _canonical_title_tokens
 same_title_variant = _same_title_variant

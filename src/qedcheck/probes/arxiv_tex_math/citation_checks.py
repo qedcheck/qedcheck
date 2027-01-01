@@ -255,7 +255,7 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
                     for pat_i, pat in enumerate(_TEX_DOI_PATTERNS):
                         for m in pat.finditer(clean):
                             cand = _clean_inline_doi(next(g for g in m.groups() if g is not None))
-                            if re.fullmatch(r"#[1-9]", cand): continue
+                            if re.search(r"#[1-9]", cand): continue
                             if pat_i == 3 and cand.casefold() in {"in", "not"} and lno < len(lines):
                                 if _DOI_STATUS_LINE_RE.match(f"{cand} {lines[lno].strip()}"):
                                     continue
