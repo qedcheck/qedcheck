@@ -99,6 +99,21 @@ def _is_outcome_key(raw_key: str) -> bool:
     stripped = raw_key.strip(); kl, kt = stripped.lower(), set(_ident_tokens(stripped))
     return kl in _OUTCOME_KEYS or bool(kt & _OUTCOME_TOKS) or kl == "match" or ({"exact", "match"} <= kt)
 
+_CONFIG_RECV = frozenset({"config", "cfg", "spec", "opts", "options", "settings", "params", "args", "kwargs", "inputs", "runtime", "hyperparams", "flags", "policy"})
+_OPTION_KEY = re.compile(r"(?:_only$|^expect_|^early_stop_|(?:^|_)keep_|^resume_|^filter_|^require_|^allow_|^use_|^enable_|^disable_|^include_|^exclude_|^check_|^log_|^save_|^show_|^print_|^skip_|^stop_on_|(?:^|_)on_success$|(?:^|_)after_success$|^can_|^should_)", re.IGNORECASE)
+def _config_receiver(node: ast.expr) -> bool:
+    parts: list[str] = []
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        if isinstance(node, ast.Attribute): parts.append(node.attr); node = node.value
+        else:
+            if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str): parts.append(node.slice.value)
+            node = node.value
+    if isinstance(node, ast.Name): parts.append(node.id)
+    return bool(set(_ident_tokens(" ".join(parts))) & _CONFIG_RECV)
+def _fail_closed_key(raw_key: str, negated: bool) -> bool:
+    toks = set(_ident_tokens(raw_key))
+    return negated and bool(toks & {"attack", "exploit", "adversarial", "callback", "jailbreak"} and toks & {"success", "succeeded", "successful", "jailbreak"})
+
 def _key_membership(expr: ast.expr, *, missing: bool) -> set[Guard]:
     pos_op, neg_op, bool_op = (ast.NotIn, ast.In, ast.Or) if missing else (ast.In, ast.NotIn, ast.And)
     if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and len(expr.comparators) == 1 and isinstance(expr.ops[0], pos_op) and isinstance(expr.left, ast.Constant) and isinstance(expr.left.value, str):
@@ -165,7 +180,7 @@ def _line_loc(rel_path: str, raw_bytes: bytes, file_sha: str, line_no: int, line
     if extract_token(raw_bytes, loc) != raw_token: raise ValueError("E_CODE_AST_LOCATOR_MISMATCH")
     return loc
 
-def _scan_expr(node: ast.AST, lhs_tokens: set[str], fn_tokens: set[str], env: _Env, bound: frozenset[str], out: list[tuple[str, int, dict[str, object]]]) -> None:
+def _scan_expr(node: ast.AST, lhs_tokens: set[str], fn_tokens: set[str], env: _Env, bound: frozenset[str], out: list[tuple[str, int, dict[str, object]]], negated: bool = False) -> None:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): return
     if isinstance(node, ast.Lambda):
         lb = bound | {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs) if a.arg}
@@ -209,7 +224,7 @@ def _scan_expr(node: ast.AST, lhs_tokens: set[str], fn_tokens: set[str], env: _E
     if isinstance(node, ast.Call):
         if isinstance(node.func, ast.Attribute) and node.func.attr in {"get", "setdefault"} and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
             raw_key = node.args[0].value
-            if _is_outcome_key(raw_key) and _default_arg_is_true(node):
+            if _is_outcome_key(raw_key) and _default_arg_is_true(node) and not _OPTION_KEY.search(raw_key) and not _config_receiver(node.func.value) and not _fail_closed_key(raw_key, negated):
                 dk = (_norm_dump(node.func.value), raw_key)
                 recv_toks = set(_ident_tokens(_root_name_or_attr(node.func.value)))
                 is_sink = bool(lhs_tokens & _METRIC_SINKS)
@@ -228,7 +243,7 @@ def _scan_expr(node: ast.AST, lhs_tokens: set[str], fn_tokens: set[str], env: _E
             non_sem = (not is_sem_lhs) and (bool(ctx & {"cv", "rsd"}) or any(p <= ctx for p in ({"coeff", "var"}, {"coefficient", "variation"}, {"rel", "std"}, {"relative", "std"}, {"sd", "means"}, {"rescaled", "sd"})) or {"mean", "std"} <= lhs_tokens or "spacing" in lhs_tokens)
             diff_ops = (not is_sem_lhs) and std_k not in (None, _CONFLICT) and n_k not in (None, _CONFLICT) and std_k != n_k
             if not (non_sem or diff_ops): out.append(("CODE_SEM_DIVIDED_BY_N", node.lineno, {}))
-    for child in ast.iter_child_nodes(node): _scan_expr(child, lhs_tokens, fn_tokens, env, bound, out)
+    for child in ast.iter_child_nodes(node): _scan_expr(child, lhs_tokens, fn_tokens, env, bound, out, isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not))
 
 def _scan_stmts(stmts: Sequence[ast.stmt], fn_tokens: set[str], paths: list[_Env], bound: frozenset[str], in_loop: bool, out: list[tuple[str, int, dict[str, object]]]) -> list[_Env]:
     cur = _cap_paths(paths)

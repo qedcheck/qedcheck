@@ -13,6 +13,7 @@ _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _DBM_RE = re.compile(r"(?<![A-Za-z0-9_.\-])(?P<num>\d+(?:\.\d+)?)(?:[\s~$}{]|\\[,;! ]|\\(?:text|mathrm|textrm|mathbf|mbox|rm|quad|qquad)(?![A-Za-z]))*(?:dBm|dbm)\b")
 _TOTAL_CTX_RE = re.compile(r"(?<![A-Za-z])(?:total|tot|budget|sum)(?![A-Za-z])", re.IGNORECASE)
 _LE_OP, _GE_OP, _NUM = r"(?:\\leqslant|\\leq|\\le(?![A-Za-z])|<=|<)", r"(?:\\geqslant|\\geq|\\ge(?![A-Za-z])|>=|>)", r"-?\d+(?:\.\d+)?"
+_NUM = r"-?(?:\d{1,3}(?:\{,\}\d{3})+|\d+(?:\\,\d{3})+|\d+)(?:\.\d+)?"
 _LE_IV_RE = re.compile(rf"(?<![A-Za-z0-9_.^\\+\-*/])(?P<a>{_NUM})\s*(?P<op1>{_LE_OP})\s*(?P<var>[^<>=$,;%]+?)\s*(?P<op2>{_LE_OP})\s*(?P<b>{_NUM})")
 _GE_IV_RE = re.compile(rf"(?<![A-Za-z0-9_.^\\+\-*/])(?P<a>{_NUM})\s*(?P<op1>{_GE_OP})\s*(?P<var>[^<>=$,;%]+?)\s*(?P<op2>{_GE_OP})\s*(?P<b>{_NUM})")
 _FRAC_RE = re.compile(r"\\(?:[dt]?frac)(?![A-Za-z])")
@@ -105,7 +106,7 @@ def scan_empty_interval_bounds(rel_path: str, raw_bytes: bytes) -> tuple[list[Ev
         for pattern, is_le in ((_LE_IV_RE, True), (_GE_IV_RE, False)):
             for m in pattern.finditer(stripped):
                 if not _valid_interval_ends(stripped, m): continue
-                va, vb = Fraction(m.group("a")), Fraction(m.group("b"))
+                va, vb = (Fraction(m.group(g).replace("{,}", "").replace(r"\,", "")) for g in ("a", "b"))
                 if not (va > vb if is_le else va < vb): continue
                 lo_g, hi_g = ("a", "b") if is_le else ("b", "a")
                 lo_tok, hi_tok, var_txt = m.group(lo_g), m.group(hi_g), m.group("var").strip()

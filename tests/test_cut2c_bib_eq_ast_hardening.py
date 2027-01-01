@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+import pytest
+
+from qedcheck.core.extractors import extract_token
+from qedcheck.probes.arxiv_tex_math.citation_checks import doi_syntax_error, scan_citations
+from qedcheck.probes.arxiv_tex_math.code_ast_checks import scan_python_eval_ast
+from qedcheck.probes.arxiv_tex_math.tex_checks import scan_empty_interval_bounds
+from qedcheck.probes.bio_ooxml_jats_pdb import scan_document_equations
+
+
+def _roundtrip(raw: bytes, atoms) -> None:
+    for atom in atoms:
+        assert atom.tier.value == "T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY"
+        for loc in (*atom.locators, *atom.dst_locators):
+            assert extract_token(raw, loc) == loc.raw_token
+
+
+def _citation_kinds(artifacts: dict[str, bytes]) -> list[str]:
+    atoms = scan_citations(artifacts)
+    for rel_path, raw in artifacts.items():
+        _roundtrip(raw, [a for a in atoms if all(loc.rel_path == rel_path for loc in a.locators)])
+    return [a.atom_kind for a in atoms]
+
+
+def _equation_roundtrip(raw: bytes, result) -> None:
+    _roundtrip(raw, result.atoms)
+    for entry in (*result.obligations, *result.abstentions):
+        assert extract_token(raw, entry.locator) == entry.verbatim_anchor
+
+
+@pytest.mark.parametrize("text", [
+    r"\providecommand{\doi}[1]{doi: #1}\else",
+    r"\newcommand{\doi}[1]{doi: #1}",
+    r"\renewcommand{\doi}[1]{doi: #1}",
+    r"\def\doi#1{doi: #1}",
+    "doi: official",
+    "doi: +",
+])
+def test_doi_ignores_macro_parameters_and_prose(text):
+    assert _citation_kinds({"paper.tex": (text + "\n").encode()}) == []
+
+
+@pytest.mark.parametrize("url", [
+    "http://doi.acm.org/10.1145/351827.384253",
+    "https://dx.doi.org/10.1145/351827.384253",
+    "https://www.doi.org/10.1145/351827.384253",
+    "https://doi.ieeecomputersociety.org/10.1109/ABC.2024.123",
+])
+def test_doi_accepts_known_resolver_prefixes(url):
+    assert doi_syntax_error(url) == ""
+    assert _citation_kinds({"paper.tex": (url + "\n").encode()}) == []
+
+
+@pytest.mark.parametrize("doi", [
+    "99.9999/woot07-S422",
+    "10.945/woot07-S422",
+    "doi:/10.4231/R7SF2TCW",
+    "10.1234/XXXX",
+    "in press",
+])
+def test_doi_true_positives_remain_flagged(doi):
+    bib = f"@article{{x, title={{X}}, doi={{{doi}}}}}\n".encode()
+    assert _citation_kinds({"refs.bib": bib}) == ["INVALID_OR_PLACEHOLDER_DOI"]
+
+
+def test_doi_prose_numeric_and_placeholder_controls():
+    for doi in ("99.9999/woot07-S422", "10.945/woot07-S422", "10.1234/XXXX"):
+        assert _citation_kinds({"paper.tex": f"doi: {doi}\n".encode()}) == ["INVALID_OR_PLACEHOLDER_DOI"]
+    assert _citation_kinds({"paper.tex": b"doi:/10.4231/R7SF2TCW\n"}) == ["INVALID_OR_PLACEHOLDER_DOI"]
+    assert _citation_kinds({"paper.tex": b"\\doi{official}\n"}) == ["INVALID_OR_PLACEHOLDER_DOI"]
+
+
+def test_doi_confirmed_invalid_resolution_still_flags():
+    doi = "10.37965.jdmd.2023.141"
+    metadata = (f'{{"{doi}": {{"status": "not_found", "authoritative": true, "source": "crossref"}}}}').encode()
+    assert _citation_kinds({"refs.bib": f"@article{{x, title={{X}}, doi={{{doi}}}}}\n".encode(),
+                            "citations_metadata.json": metadata}) == ["INVALID_OR_PLACEHOLDER_DOI"]
+
+
+def _title_pair(doi: str, first: str, second: str) -> dict[str, bytes]:
+    return {"refs.bib": (f"@article{{a, title={{{first}}}, doi={{{doi}}}}}\n"
+                         f"@article{{b, title={{{second}}}, doi={{{doi}}}}}\n").encode()}
+
+
+@pytest.mark.parametrize("doi,first,second", [
+    ("10.5270/esa-c5d3d65", "Copernicus DEM -- Global Digital Elevation Model GLO-30",
+     "Copernicus Digital Elevation Model (DEM) GLO-30"),
+    ("10.1038/s42256-021-00302-5", "Learning nonlinear operators via {DeepONet} based on the universal approximation theorem of operators",
+     "DeepONet: Learning nonlinear operators for identifying..."),
+    ("10.1111/2041-210x.70218", "animal2vec and MeerKAT: a self-supervised transformer for animal vocalisations",
+     "animal2vec and <scp>MeerKAT</scp>: a self-supervised transformer for animal vocalisations"),
+])
+def test_same_paper_title_variants_do_not_conflict(doi, first, second):
+    assert _citation_kinds(_title_pair(doi, first, second)) == []
+
+
+def test_unrelated_titles_sharing_doi_still_conflict():
+    artifacts = _title_pair("10.1000/shared", "Alpha Circuit Design", "Beta Power Control")
+    assert _citation_kinds(artifacts) == ["CONFLICTING_DOI_BINDING"]
+
+
+@pytest.mark.parametrize("text", [
+    r"$100 \leq \cdot \leq 1{,}500$",
+    r"$100 \leq \cdot \leq 10{,}000$",
+    r"$100 \leq \cdot \leq 1\,500$",
+    r"$2{,}000 \leq x \leq 10{,}000$",
+])
+def test_interval_braced_thousands_are_not_empty(text):
+    assert scan_empty_interval_bounds("paper.tex", text.encode()) == ([], [])
+
+
+def test_impossible_interval_still_flags_with_exact_spans():
+    raw = b"$100 \\leq x \\leq 10$"
+    atoms, obligations = scan_empty_interval_bounds("paper.tex", raw)
+    assert len(atoms) == len(obligations) == 1
+    assert atoms[0].atom_kind == "EMPTY_INTERVAL_CONSTRAINT"
+    assert [loc.raw_token for loc in atoms[0].locators] == ["100"]
+    assert [loc.raw_token for loc in atoms[0].dst_locators] == ["10"]
+    _roundtrip(raw, atoms)
+
+
+def _tex_equation(text: str):
+    raw = text.encode()
+    result = scan_document_equations("paper.tex", raw)
+    _equation_roundtrip(raw, result)
+    return result
+
+
+@pytest.mark.parametrize("text", [
+    r"$\frac{2}{7} \times 2425.59 + 2.22 = 695$",
+    r"task-level acceptance by $9/948=0.95$ percentage points.",
+    r"task-level acceptance by $9/948=0.95$\%.",
+    r"task-level acceptance by $9/948=0.95$ percent.",
+    r"$x=0$, the compared identities evaluate to $49=0$ and $49=49$, respectively. The discrepancy arises here.",
+    r"The construction yields the false $1=2$.",
+])
+def test_equation_context_false_positives_are_suppressed(text):
+    assert _tex_equation(text).atoms == ()
+
+
+@pytest.mark.parametrize("text", [
+    r"$12 / 4 = 5$",
+    r"$2 + 2 = 5$",
+    r"$\frac{2}{7} \times 2425.59 + 2.22 = 812$",
+    r"$9/948 = 0.95$",
+])
+def test_real_equation_errors_still_flag(text):
+    result = _tex_equation(text)
+    assert len(result.atoms) == 1
+    assert result.atoms[0].atom_kind == "EQUATION_CONSISTENCY_MISMATCH"
+
+
+def _jats(body: str):
+    raw = f"<article>{body}</article>".encode()
+    result = scan_document_equations("article.nxml", raw)
+    _equation_roundtrip(raw, result)
+    return result
+
+
+def test_symbolic_constant_binding_is_local_not_stale():
+    result = _jats("<sec><p>Earlier \\alpha=0.00208.</p></sec>"
+                   "<sec><p>For RQ3, the Bonferroni threshold is <inline-formula><tex-math>"
+                   "\\alpha/24=0.00208</tex-math></inline-formula>.</p></sec>")
+    assert result.atoms == ()
+
+
+def test_symbolic_constant_explicit_local_assignment_is_used():
+    good = _jats("<p>Let \\alpha=0.05. For RQ3, <inline-formula><tex-math>"
+                 "\\alpha/24=0.00208</tex-math></inline-formula>.</p>")
+    bad = _jats("<p>Let \\alpha=0.10. For RQ3, <inline-formula><tex-math>"
+                "\\alpha/24=0.00208</tex-math></inline-formula>.</p>")
+    assert good.atoms == ()
+    assert len(bad.atoms) == 1
+
+
+@pytest.mark.parametrize("code", [
+    'self.validation_config.get("early_stop_on_success", True)',
+    'self.config.get("can_filter_expert_correct", True)',
+    'cfg.embeddings.get("esm3_keep_featurized_after_success", True)',
+    'cfg["runtime"].get("resume_success_only", True)',
+    'spec.get("success_only", True)',
+    'inputs.get("expect_success", True)',
+    'sec_ok = sec.get("all_ft_passed", False) and not sec.get("callback_success", True)',
+    'blocked = not data.get("attack_success", True)',
+    'blocked = not data.get("exploit_success", True)',
+])
+def test_config_options_and_fail_closed_checks_do_not_flag(code):
+    raw = (code + "\n").encode()
+    if code.startswith('"'):
+        raw = ("result = {" + code + "}\n").encode()
+    atoms = scan_python_eval_ast("eval.py", raw)
+    assert atoms == []
+
+
+@pytest.mark.parametrize("code", [
+    'if not entry.get("success", True): pass',
+    'success = bool(data.get("success", True))',
+    'is_correct = ans_data.get("is_correct", True)',
+    '"success": fix_data.get("success", True)',
+    'agent_info.get("initial_correct", True)',
+])
+def test_fail_open_success_defaults_still_flag(code):
+    raw = (code + "\n").encode()
+    if code.startswith('"'):
+        raw = ("result = {" + code + "}\n").encode()
+    atoms = scan_python_eval_ast("eval.py", raw)
+    assert len(atoms) == 1
+    assert atoms[0].atom_kind == "CODE_METRIC_DEFAULT_SUCCESS_BIAS"
+    _roundtrip(raw, atoms)

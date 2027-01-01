@@ -1,6 +1,7 @@
 from __future__ import annotations
 import re
-from typing import Sequence
+import unicodedata
+from typing import Any, Sequence
 
 __all__ = [
     "mask_tex_verbatim_lines",
@@ -48,6 +49,40 @@ _Q_PRE_RE = re.compile(r"(?i:\b(?:help|question[- ]mark|info)\s+(?:icon|button|k
 _Q_POST_RE = re.compile(r"^\s*(?i:(?:help\s+)?(?:icon|button|key|badge|tooltip)\b)")
 _CLICK_PRE_RE = re.compile(r"(?i:\b(?:click|press|tap)(?:ing)?\s+(?:the\s+)?)$")
 _CLICK_POST_RE = re.compile(r"^\s*(?i:(?:icon|button|key|for\s+help\b))")
+_DOI_TITLE_TOKEN = re.compile(r"[^\s.,\x3b:!?\"'()\[\]_\-\u2010\u2011\u2012\u2013\u2014\u2212]+", re.UNICODE)
+_TITLE_VARIANT_STOP = frozenset({"a", "an", "and", "based", "for", "from", "in", "of", "on", "the", "to", "via", "with"})
+_EQUATION_COUNTEREXAMPLE_RE = re.compile(r"evaluate\s+to|discrepancy\s+(?:arises|occurs|results)|yields?\s+(?:the\s+)?false|contradiction", re.I)
+_EQUATION_PERCENTAGE_RE = re.compile(r"\s*(?:\\?%|percent(?:age\s+points?)?\b)", re.I)
+
+
+def _canonical_title_tokens(text: Any) -> tuple[str, ...]:
+    text = re.sub(r"<[^>]*>|\\[A-Za-z]+[*]?", " ", str(text or ""))
+    raw = str(text or "").replace(r"\&", "&").replace(r"\_", "_").replace(r"\%", "%").replace("~", " ")
+    norm = unicodedata.normalize("NFC", re.sub(r"[{}$]", "", raw)).casefold()
+    tokens, prev_end = [], None
+    for m in _DOI_TITLE_TOKEN.finditer(norm):
+        tok, sep = m.group(0), (norm[prev_end:m.start()] if prev_end is not None else "")
+        if (tokens and sep in (",", ".") and tokens[-1] and tokens[-1][-1] in "0123456789"
+                and all(c in "0123456789,." for c in tokens[-1]) and tok.isascii() and tok.isdigit()): tokens[-1] = f"{tokens[-1]}{sep}{tok}"
+        else: tokens.append(tok)
+        prev_end = m.end()
+    return tuple(tokens)
+
+
+def _same_title_variant(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
+    sa, sb = set(a) - _TITLE_VARIANT_STOP, set(b) - _TITLE_VARIANT_STOP
+    return bool(sa and sb and 2 * len(sa & sb) >= min(len(sa), len(sb)) and len(sa & sb) >= 3)
+
+
+def _equation_local_context(raw: bytes, coord: str) -> tuple[bool, bool]:
+    m = re.fullmatch(r"L([0-9]+)@([0-9]+):([0-9]+)", coord)
+    if not m:
+        return False, False
+    lines = raw.decode(errors="replace").splitlines()
+    line_no, a, b = map(int, m.groups())
+    line = lines[line_no - 1]
+    window = line[max(0, a - 160):b + 240]
+    return bool(_EQUATION_COUNTEREXAMPLE_RE.search(window)), bool(_EQUATION_PERCENTAGE_RE.match(line[b:]))
 
 
 def _matching_close(s: str, pos: int) -> int:

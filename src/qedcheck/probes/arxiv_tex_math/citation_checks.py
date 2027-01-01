@@ -6,20 +6,22 @@ from typing import Any, Mapping, Sequence
 import http.client, json, re, unicodedata, urllib.error, urllib.parse, urllib.request
 from ...core.neutrality import check_lexical_neutrality
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
+from ...text_guards import _canonical_title_tokens, _same_title_variant as same_title_variant
+
+def canonical_title_tokens(text: Any) -> tuple[str, ...]: return _canonical_title_tokens(text)
 
 _T5, _T4 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY, ForensicTier.T4_UNRESOLVED_OR_ENVIRONMENT_OBSTACLE
 _DOI_SYNTAX = re.compile(r"^10\.\d{4,9}/[^\s\x00-\x1f\x7f\ufffd]+\Z")
 _PLACEHOLDER_SEG_RE = re.compile(r"(?:^|[/._-])(?:xxx+|tbd|todo|placeholder|pending)(?:$|[/._-])")
 _DOI_STATUS_LINE_RE = re.compile(r"(?:in\s+press|not\s+(?:yet\s+)?assigned)(?=$|[^\w-])", re.IGNORECASE)
 _GLUED_PMID_RE = re.compile(r"(?i)(?<=[A-Za-z0-9])(?:PMID|PMCID)\s*(?::[\s\d]*|$)$")
-_DOI_TITLE_TOKEN = re.compile(r"[^\s.,;:!?\"'()\[\]_\-\u2010\u2011\u2012\u2013\u2014\u2212]+", re.UNICODE)
 _AUTHOR_LIST_TRAILERS = ("et al.", "et al", "et.al.", "and others", "& al.", "& al")
 _AUTHOR_LIST_SEPARATOR = re.compile(r"\s*(?:;|\band\b|&)\s*", re.IGNORECASE)
 _GENERATIONAL_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
 _BIB_ENTRY_RE = re.compile(r"@([A-Za-z]+)\s*([{(])")
 _CR_PUB_DATE_KEYS = ("issued", "published", "published-print", "published-online")
 _TEX_DOI_PATTERNS = (
-    re.compile(r"https?://(?:dx\.)?doi\.org/((?:\\[_&%]|[^\s{}\"'<>\\])+)", re.IGNORECASE),
+    re.compile(r"https?://(?:(?:dx\.|www\.)?doi\.org|doi\.acm\.org|doi\.ieeecomputersociety\.org)/((?:\\[_&%]|[^\s{}\"'<>\\])+)", re.IGNORECASE),
     re.compile(r"\\doi\s*\{([^}]+)\}", re.IGNORECASE),
     re.compile(r"(?:^|[\s{,;])doi\s*=\s*(?:\{([^}]+)\}|\"([^\"]+)\")", re.IGNORECASE),
     re.compile(r"\bdoi\s*:\s*(?!in\s+press(?![\w-])|not\s+(?:yet\s+)?assigned(?![\w-]))((?:\\[_&%]|[^\s{},;\"'<>\]\[\\])+)", re.IGNORECASE),
@@ -40,6 +42,7 @@ def _safe_text(text: Any) -> str:
     s = str(text or ""); return s if not check_lexical_neutrality(s) else f"[sha256:{sha256(s.encode('utf-8')).hexdigest()[:12]}]"
 
 def _raw_doi_text(raw: Any) -> str:
+    raw = re.sub(r"^https?://(?:(?:dx\.|www\.)?doi\.org|doi\.acm\.org|doi\.ieeecomputersociety\.org)/", "", str(raw or "").strip(), flags=re.IGNORECASE)
     s = str(raw or "").strip()
     while len(s) >= 2 and ((s[0] == s[-1] and s[0] in "\"'") or (s[0], s[-1]) in {("{", "}"), ("<", ">")}):
         s = s[1:-1].strip()
@@ -66,18 +69,6 @@ def doi_syntax_error(doi: Any) -> str:
     ph_suf = re.sub(r"(?<=[/._-])XXX(?=[/._-])", "", raw_suf).casefold()
     is_ph = (reg and set(reg) == {"0"}) or "..." in suffix or "***" in suffix or bool(_PLACEHOLDER_SEG_RE.search(ph_suf))
     return "doi_placeholder" if is_ph else ""
-
-def canonical_title_tokens(text: Any) -> tuple[str, ...]:
-    raw = str(text or "").replace(r"\&", "&").replace(r"\_", "_").replace(r"\%", "%").replace("~", " ")
-    norm = unicodedata.normalize("NFC", re.sub(r"[{}$]", "", raw)).casefold()
-    tokens, prev_end = [], None
-    for m in _DOI_TITLE_TOKEN.finditer(norm):
-        tok, sep = m.group(0), (norm[prev_end:m.start()] if prev_end is not None else "")
-        if (tokens and sep in (",", ".") and tokens[-1] and tokens[-1][-1] in "0123456789"
-                and all(c in "0123456789,." for c in tokens[-1]) and tok.isascii() and tok.isdigit()): tokens[-1] = f"{tokens[-1]}{sep}{tok}"
-        else: tokens.append(tok)
-        prev_end = m.end()
-    return tuple(tokens)
 
 def _is_ordered_subseq(sub: tuple[str, ...], sup: tuple[str, ...]) -> bool:
     it = iter(sup); return all(tok in it for tok in sub)
@@ -253,6 +244,7 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
                 lines, cur_key, skip_env = raw.decode("utf-8", errors="strict").splitlines(), "", ""
                 for lno, raw_line in enumerate(lines, 1):
                     clean = _strip_tex_comment_keep_url(raw_line)
+                    if re.search(r"\\(?:providecommand|newcommand|renewcommand|def)\b", clean): continue
                     if skip_env:
                         if f"\\end{{{skip_env}}}" in clean: skip_env = ""
                         continue
@@ -261,9 +253,14 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
                         continue
                     if km := re.search(r"\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}", clean): cur_key = km.group(1).strip()
                     seen_line: set[str] = set()
-                    for pat in _TEX_DOI_PATTERNS:
+                    for pat_i, pat in enumerate(_TEX_DOI_PATTERNS):
                         for m in pat.finditer(clean):
                             cand = _clean_inline_doi(next(g for g in m.groups() if g is not None))
+                            if re.fullmatch(r"#[1-9]", cand): continue
+                            if pat_i == 3 and cand.casefold() in {"in", "not"} and lno < len(lines):
+                                if _DOI_STATUS_LINE_RE.match(f"{cand} {lines[lno].strip()}"):
+                                    continue
+                            if pat_i == 3 and not cur_key and not (re.match(r"(?:10[.]|[0-9]+[.]|/)", cand) or re.fullmatch(r"(?i:todo|tbd|x+|placeholder|pending|0000|in|not|not-a-doi)", cand)): continue
                             if cand and (norm := normalize_doi(cand)) not in seen_line:
                                 seen_line.add(norm); citations.append((rel_path, raw, lines, lno, cur_key, cand, "", [], None))
         except (UnicodeDecodeError, ValueError) as exc: atoms.append(_obs(rel_path, exc))
@@ -274,7 +271,10 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
         if err:
             atoms.append(_atom("INVALID_OR_PLACEHOLDER_DOI", (loc,), {"rel_path": rel_path, "line": lno, "raw_doi": _safe_text(raw_doi), "reason": err, "bib_key": key}, {"rel_path": rel_path, "line": lno, "reason": err}, rel_path, lno, key, raw_doi))
             continue
-        if t_toks := canonical_title_tokens(title): by_doi_titles.setdefault(norm, {}).setdefault(t_toks, []).append((loc, _safe_text(title), key))
+        if t_toks := canonical_title_tokens(title):
+            variants = by_doi_titles.setdefault(norm, {})
+            t_toks = next((old for old in variants if same_title_variant(old, t_toks)), t_toks)
+            variants.setdefault(t_toks, []).append((loc, _safe_text(title), key))
         if not (recs := meta_store.get(norm, ())): continue
         sn = _safe_text(norm)
         if ret_recs := [r for r in recs if r.get("retracted")]:

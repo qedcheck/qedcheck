@@ -1,6 +1,7 @@
 """Read equation slots from article markup, keeping the original source spans."""
 from bisect import bisect_right
 from dataclasses import replace
+from fractions import Fraction
 from hashlib import sha256
 from html.parser import HTMLParser
 import re
@@ -10,11 +11,11 @@ from xml.parsers import expat
 from ...core.extractors import extract_token
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
 from ...equation_ast import (
-    EquationAST, EquationAbstention, EquationObligation, EquationScanResult, Expr, RatConst, Sum, Sym,
+    Div, EquationAST, EquationAbstention, EquationObligation, EquationScanResult, Expr, RatConst, Sum, Sym,
     eval_expr_interval, check_symbolic_equivalence, parse_latex_equation, parse_mathml_equation, scan_latex_equations,
 )
 from ..arxiv_tex_math import _NUMBER, _NAME, _context, _inline_value, _poison_binding, _read_bindings
-
+from ...text_guards import _equation_local_context as equation_local_context
 
 def _ground_const(expr):
     """Use the same outward bounds for assignments and subsequent checks."""
@@ -26,6 +27,9 @@ def _ground_const(expr):
         pending.extend(v for v in vars(node).values() if isinstance(v, Expr))
     return eval_expr_interval(expr, {})[0]
 
+_GREEK_CONSTANTS = frozenset("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega varepsilon vartheta varpi varrho varsigma varphi".split())
+def _fractional(expr):
+    return isinstance(expr, Div) or (isinstance(expr, RatConst) and (expr.value.denominator != 1 or "." in expr.raw)) or any(_fractional(v) for v in vars(expr).values() if isinstance(v, Expr))
 
 class _Document:
     """Collect definitions before checking equations, so later sweeps count too."""
@@ -43,10 +47,13 @@ class _Document:
             bindings[name] = None
         elif (values := bindings.setdefault(name, set())) is not None:
             values.add(bounds)
+        if scope and isinstance(scope[-1], tuple) and name.casefold() not in _GREEK_CONSTANTS: self.bind(scope[:-1], name, number)
 
     def record(self, scope, parsed, anchor, line, coord, skip=""):
         loc = SourceLocator(self.path, self.path, self.sha, "tex_line_v1", coord=coord,
                             series_key=f"equation-{len(self.slots)+1}", raw_token=anchor)
+        counterexample, _ = equation_local_context(self.raw, loc.coord)
+        if counterexample: skip = "reductio_context"
         assignment = False
         if parsed is None:
             skip = skip or "invalid_equation"
@@ -82,12 +89,17 @@ class _Document:
                 continue
             lowered.append(entry)
             eq = entry.ast
-            sides = (eq.lhs, eq.rhs)
             if eq.relation != "=" or assignment:
                 continue
             if scope not in scopes:
                 scopes[scope] = self._environment(scope)
-            left, right = (eval_expr_interval(t, scopes[scope])[0] for t in sides)
+            left, right = (eval_expr_interval(t, scopes[scope])[0] for t in (eq.lhs, eq.rhs))
+            _, percentage = equation_local_context(self.raw, entry.locator.coord)
+            if percentage and left is not None and right is not None:
+                scaled = (100 * left[0], 100 * left[1])
+                if not (scaled[1] < right[0] or right[1] < scaled[0]): continue
+            if left is not None and right is not None and isinstance(eq.rhs, RatConst) and eq.rhs.value.denominator == 1 and _fractional(eq.lhs):
+                right = (right[0] - Fraction(1, 2), right[1] + Fraction(1, 2))
             if left is None or right is None or not (left[1] < right[0] or right[1] < left[0]):
                 continue
             if check_symbolic_equivalence(eq.lhs, eq.rhs)[0] is True:
@@ -250,7 +262,6 @@ def _formula(node, parts=None):
             return parsed
     return parse_latex_equation(_content(tex) if tex is not None else text)
 
-
 def _table(doc, scope, table):
     rows = [[_content(c) for c in row if c.tag in ("th", "td", "cell")]
             for row in table.iter() if row.tag in ("tr", "row")]
@@ -265,7 +276,6 @@ def _table(doc, scope, table):
                 _poison_binding(doc, scope, key)
             elif re.fullmatch(rf"[+-]?{_NUMBER}(?:\s*[a-zA-Z%]+)?", value):
                 _read_bindings(doc, scope, key + "=" + value)
-
 
 def _scan(path, raw, fmt):
     doc = _Document(path, raw, fmt)
@@ -307,6 +317,7 @@ def _scan(path, raw, fmt):
         if node.tag == "table":
             _table(doc, scope, node)
         if node.tag == "p" or (fmt == "tei" and node.tag == "div"):
+            scope = (*scope, ("p", data.spans[node][0]))
             pieces = [node.text or ""]
             for child in node:
                 if child.tag in slots:
@@ -321,18 +332,14 @@ def _scan(path, raw, fmt):
         stack.extend((child, scope) for child in reversed(node))
     return doc.result()
 
-
 def scan_jats_xml_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
     return _scan(rel_path, raw_bytes, "jats")
-
 
 def scan_tei_xml_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
     return _scan(rel_path, raw_bytes, "tei")
 
-
 def scan_ar5iv_html_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
     return _scan(rel_path, raw_bytes, "ar5iv")
-
 
 def scan_document_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
     name = rel_path.lower()
