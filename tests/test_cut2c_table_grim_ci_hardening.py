@@ -8,9 +8,11 @@ from qedcheck.core.extractors import extract_token
 from qedcheck.probes.arxiv_tex_math.rate_grim_checks import scan_rate_grim_inconsistencies
 from qedcheck.probes.arxiv_tex_math.regression_grimmer_checks import scan_regression_consistency
 from qedcheck.probes.arxiv_tex_math.table_stats_checks import (
+    _p_value,
     _parse_csv_tables,
     scan_grim_inconsistencies,
     scan_statcheck_intervals,
+    scan_table_and_stats,
     scan_table_arithmetic,
 )
 
@@ -76,6 +78,11 @@ def test_csv_locator_roundtrip_and_linear_parse_time():
     assert all(len(row) == 12 for row in parsed[0].rows)
     sample = parsed[0].rows[-1][-1].locator
     assert sample is not None and extract_token(large, sample) == sample.raw_token
+    started = time.perf_counter()
+    atoms, obligations = scan_table_and_stats({"large.csv": large})
+    elapsed = time.perf_counter() - started
+    assert elapsed < 2.0
+    assert atoms == [] and obligations == []
 
 
 def test_pm_ci_cell_objects_without_coord_do_not_crash():
@@ -172,7 +179,7 @@ def test_grim_mean_uses_local_n_and_rejects_intervening_counts_and_continuous_fl
     assert len(atoms) == 1 and atoms[0].metrics["n"] == 12 and atoms[0].metrics["mean"] == "3.45"
     _roundtrip(bad, atoms, obligations)
 
-    intervening = b"Dataset,N,Mean A,Mean B,Mean C,Count,Mean D,Diff\nARC-C,549,0.310,0.179,0.421,140,0.012,-0.18\n"
+    intervening = b"Dataset,N,Mean (A),Mean (B),Mean (C),Count,Mean (D),Diff\nARC-C,549,0.310,0.179,0.421,140,0.012,-0.18\n"
     assert scan_grim_inconsistencies("counts.csv", intervening) == ([], [])
     continuous = b"n,mean\n206423,0.7426645760119572\n"
     assert scan_grim_inconsistencies("summary.csv", continuous) == ([], [])
@@ -180,6 +187,24 @@ def test_grim_mean_uses_local_n_and_rejects_intervening_counts_and_continuous_fl
     atoms, obligations = scan_grim_inconsistencies("likert.csv", likert)
     assert len(atoms) == 1 and atoms[0].metrics["mean"] == "3.45"
     _roundtrip(likert, atoms, obligations)
+
+    precise = b"Integer ratings (N = 12, mean = 3.450000).\n"
+    atoms, obligations = scan_grim_inconsistencies("precise.tex", precise)
+    assert len(atoms) == 1 and atoms[0].metrics["mean"] == "3.450000"
+    _roundtrip(precise, atoms, obligations)
+    precise_csv = b"N,Likert mean\n12,3.450000\n"
+    atoms, obligations = scan_grim_inconsistencies("precise.csv", precise_csv)
+    assert len(atoms) == 1
+    _roundtrip(precise_csv, atoms, obligations)
+
+    single_n = b"Study,Group,N,Likert mean\nS,G,12,3.45\n"
+    atoms, obligations = scan_grim_inconsistencies("single.csv", single_n)
+    assert len(atoms) == 1 and atoms[0].metrics["n"] == 12
+    _roundtrip(single_n, atoms, obligations)
+    tagged = b"Study,N (A),X,Y,Mean (A),N (B),Z,W,Mean (B)\nS,10,x,y,3.50,12,z,w,3.45\n"
+    atoms, obligations = scan_grim_inconsistencies("tagged.csv", tagged)
+    assert len(atoms) == 1 and atoms[0].metrics["n"] == 12 and atoms[0].metrics["mean"] == "3.45"
+    _roundtrip(tagged, atoms, obligations)
 
 
 def test_rate_grim_uses_own_following_n_column():
@@ -194,14 +219,28 @@ def test_rate_grim_uses_own_following_n_column():
     assert len(atoms) == 1 and atoms[0].metrics["n"] == 52 and atoms[0].metrics["pct"] == "91.49"
     _roundtrip(bad, atoms)
 
+    flip = b"For N = 52 samples, 91.49% showed a label flip.\n"
+    atoms = scan_rate_grim_inconsistencies("flip.txt", flip)
+    assert len(atoms) == 1 and atoms[0].metrics["n"] == 52
+    _roundtrip(flip, atoms)
+    leading = b"Training fraction,N (A),Responded (A),N (B),Responded (B)\n50.00%,52,50.00%,47,51.06%\n"
+    assert scan_rate_grim_inconsistencies("leading.csv", leading) == []
+    leading_bad = b"Training fraction,N (A),Responded (A),N (B),Responded (B)\n50.00%,47,51.06%,52,91.49%\n"
+    atoms = scan_rate_grim_inconsistencies("leading.csv", leading_bad)
+    assert len(atoms) == 1 and atoms[0].metrics["n"] == 52
+    _roundtrip(leading_bad, atoms)
+
 
 @pytest.mark.parametrize("p_expr", [
-    r"10^{-4}", r"10^-4", r"2.3 \times 10^{-5}", r"2.3 \cdot 10^{-5}", "1e-4",
+    r"10^{-4}", r"10^-4", r"2.3 \times 10^{-5}", r"2.3 \cdot 10^{-5}",
+    "2.3 × 10^{-5}", "2.3 · 10^{-5}", "2.3 ⋅ 10^{-5}", "1e-4",
 ])
 def test_statcheck_scientific_p_values_are_not_domain_violations(p_expr: str):
     raw = ("$F(2,78)=34.95$, $p<" + p_expr + "$\n").encode("utf-8")
     atoms, obligations = scan_statcheck_intervals("stats.tex", raw)
     assert atoms == [] and obligations == []
+    if "2.3" in p_expr:
+        assert _p_value(p_expr)[0] == pytest.approx(2.3e-5)
 
 
 def test_statcheck_scientific_chi_square_and_real_domain_controls():
@@ -235,3 +274,75 @@ def test_inline_and_adjacent_ci_true_positives_have_exact_locators():
     atom, = (a for a in atoms if a.atom_kind == "CONFIDENCE_INTERVAL_CONTAINMENT_DISCREPANCY")
     assert atom.metrics["estimate"] == "0.834"
     _roundtrip(adjacent_raw, atoms, obligations)
+
+    se_raw = b"Term,Estimate,SE,95% CI\nX,0.834,0.006,\"[0.491, 0.514]\"\n"
+    atoms, obligations = scan_regression_consistency("se_ci.csv", se_raw)
+    atom, = (a for a in atoms if a.atom_kind == "CONFIDENCE_INTERVAL_CONTAINMENT_DISCREPANCY")
+    assert atom.metrics["estimate"] == "0.834"
+    _roundtrip(se_raw, atoms, obligations)
+
+
+@pytest.mark.parametrize("estimate", [
+    "0.834 " + B + "scriptsize[0.491," + B + ",0.514]",
+    "$0.834$ {" + B + "scriptsize[0.491," + B + ",0.514]}",
+])
+def test_inline_ci_math_and_unbraced_formatting_have_estimate_locators(estimate: str):
+    raw = _tex("Method & 95" + B + "% CI & Value", ["bad & " + estimate + " & 1"], "lrr")
+    atoms, obligations = scan_regression_consistency("inline_formats.tex", raw)
+    atom, = (a for a in atoms if a.atom_kind == "CONFIDENCE_INTERVAL_CONTAINMENT_DISCREPANCY")
+    assert any(loc.raw_token == "0.834" for loc in atom.locators)
+    _roundtrip(raw, atoms, obligations)
+
+
+def test_average_does_not_skip_same_unit_or_same_scale_columns():
+    percentages = b"Model,Task A,Task B,Task C,Avg.\nM,60%,80%,90%,85%\n"
+    atom, = _arithmetic(percentages, "percent_avg.csv")
+    assert atom.atom_kind == "TABLE_AVERAGE_DISCREPANCY"
+    assert atom.metrics["actual_sum"] == "230"
+
+    exact_large = b"Site,Jan,Feb,Mar,Average\nS,1000,1100,1200,1100\n"
+    assert _arithmetic(exact_large, "large_exact.csv") == []
+    three_large = b"Site,Jan,Feb,Mar,Average\nS,1000,1100,1200,1150\n"
+    atom, = _arithmetic(three_large, "large_three.csv")
+    assert atom.atom_kind == "TABLE_AVERAGE_DISCREPANCY"
+    large = b"Site,Jan,Feb,Mar,Apr,Average\nS,1000,1100,1200,1300,1200\n"
+    atom, = _arithmetic(large, "large_bad.csv")
+    assert atom.atom_kind == "TABLE_AVERAGE_DISCREPANCY"
+    assert atom.metrics["actual_sum"] == "4600"
+
+
+def test_sum_with_total_adjacent_label_is_not_a_task_acronym():
+    raw = (
+        "Type,Detail,Patients\n"
+        "SH,Single-Hop,20\n"
+        "MH,Multi-Hop,40\n"
+        "SUM,All patients,70\n"
+    ).encode("utf-8")
+    atom, = _arithmetic(raw, "sum_all.csv")
+    assert atom.atom_kind == "TABLE_MARGINAL_SUM_DISCREPANCY"
+    assert atom.metrics["actual_sum"] == "60"
+
+
+def test_population_share_and_residual_all_others_still_sum_to_100():
+    population = _tex("Group & Share of participants", ["A & 40" + B + "%", "B & 50" + B + "%", "C & 20" + B + "%"], "lr")
+    atom, = _arithmetic(population)
+    assert atom.atom_kind == "TABLE_PERCENTAGE_SUM_DISCREPANCY"
+    residual = _tex("Group & Share", ["All others & 40" + B + "%", "A & 50" + B + "%", "B & 20" + B + "%"], "lr")
+    atom, = _arithmetic(residual)
+    assert atom.atom_kind == "TABLE_PERCENTAGE_SUM_DISCREPANCY"
+
+
+def test_count_denominator_abstention_requires_varying_n_and_all_rows():
+    constant = b"Group,N,Count,Share\nA,100,40,40%\nB,100,50,50%\nC,100,20,20%\n"
+    atom, = _arithmetic(constant, "constant_n.csv")
+    assert atom.atom_kind == "TABLE_PERCENTAGE_SUM_DISCREPANCY"
+    not_all = b"Group,N,Count,Share\nA,50,20,40%\nB,100,50,50%\nC,200,20,20%\n"
+    atom, = _arithmetic(not_all, "not_all.csv")
+    assert atom.atom_kind == "TABLE_PERCENTAGE_SUM_DISCREPANCY"
+
+
+def test_csv_percentage_guard_ignores_excluded_total_column():
+    raw = b"Group,Total,Train (%),Validation (%),Test (%)\nShare,110%,40%,50%,20%\n"
+    atom, = _arithmetic(raw, "excluded_total.csv")
+    assert atom.atom_kind == "TABLE_PERCENTAGE_SUM_DISCREPANCY"
+    assert atom.metrics["actual_sum"] == "110"

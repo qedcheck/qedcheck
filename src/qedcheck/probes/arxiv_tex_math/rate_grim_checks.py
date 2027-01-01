@@ -8,12 +8,12 @@ from typing import Any, Mapping
 
 from ...core.extractors import extract_token
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
-from .table_stats_checks import _GRIM_N_HDR_RE, _INT_N_END, _TOTAL_HDR_RE, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment
+from .table_stats_checks import _GRIM_N_HDR_RE, _INT_N_END, _TOTAL_HDR_RE, _atom_hash, _dec_places, _header_group, _parse_tables, _strip_tex_comment
 
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _EXCL_RE = re.compile(
     r"\b(?:weighted|adjusted|pooled|meta|change|delta|increase|decrease|reduction|improvement|"
-    r"drop|gain|d?flip|ci|confidence|mean|average|avg|std|sd|se|sem|median|iqr|accuracy|f1|auc|auroc|"
+    r"drop|gain|ci|confidence|mean|average|avg|std|sd|se|sem|median|iqr|accuracy|f1|auc|auroc|"
     r"bleu|rouge|recall|precision|ndcg|mrr|nominal|alpha|type[\s-]*i|fpr|fdr|within|agree|"
     r"recovers?|recovery|spread|threshold|upper\s+limit|lower\s+limit|clopper|bound|interval|"
     r"bootstrap|costs?|prices?|revenues?|budgets?|expenses?|expenditures?|spending|fees?|salaries|"
@@ -25,6 +25,8 @@ _EXCL_RE = re.compile(
     re.I,
 )
 _TBL_EXCL_RE = re.compile(r"\b(?:rate|share|proportion|distribution|composition|yield|survival|purity|utilization|porosity|inflation|wt)\b|%\s+of\s+total", re.I)
+_DFLIP_HDR_RE = re.compile(r"(?:\\dflip\b|\bdflip\b)", re.I)
+_RATE_CONFIG_HDR_RE = re.compile(r"\b(?:fraction|ratio|training|samples?|epochs?|steps?|params?|size|tokens?|shots?|budget|cost)\b", re.I)
 _PROSE_LEVEL_EXCL_RE = re.compile(
     r"(?:\bwt\s*(?:\\?%|(?:was|is|of)\b)|\bporosity\s*(?:was|is|of|=|:)|"
     r"\binflation\s*(?:rate\s+)?(?:was|is|of|=|:)|"
@@ -204,14 +206,24 @@ def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[Evid
         n_col_set = set(n_cols)
         ncols = max((len(tbl.headers), *(len(r) for r in tbl.rows)), default=0)
         pct_cols = {j for j in range(ncols) if any(j < len(row) and _extract_pct_tok(row[j]) for row in tbl.rows)}
-        metric_first = len(n_cols) > 1 and all(j > 0 and j - 1 in pct_cols for j in n_cols)
+        outcome_pct_cols = {j for j in pct_cols if j >= len(tbl.headers) or not _RATE_CONFIG_HDR_RE.search(tbl.headers[j].text)}
+        right_pairs = sum(j + 1 in n_col_set for j in outcome_pct_cols)
+        left_pairs = sum(j - 1 in n_col_set for j in outcome_pct_cols)
+        metric_first = right_pairs > left_pairs
         for pj in range(ncols):
             if pj in n_col_set:
                 continue
             hdr = tbl.headers[pj].text if pj < len(tbl.headers) else ""
-            if _EXCL_RE.search(hdr) or _TBL_EXCL_RE.search(hdr):
+            if _EXCL_RE.search(hdr) or _TBL_EXCL_RE.search(hdr) or _DFLIP_HDR_RE.search(hdr):
                 continue
-            nj = pj + 1 if metric_first and pj + 1 in n_col_set else max((j for j in n_cols if j < pj), default=(n_cols[0] if len(n_cols) == 1 else None))
+            tag = _header_group(hdr)
+            tagged = [j for j in n_cols if tag and _header_group(tbl.headers[j].text) == tag]
+            if len(tagged) == 1:
+                nj = tagged[0]
+            elif tag and any(_header_group(tbl.headers[j].text) for j in n_cols):
+                continue
+            else:
+                nj = pj + 1 if metric_first and pj + 1 in n_col_set else max((j for j in n_cols if j < pj), default=(n_cols[0] if len(n_cols) == 1 else None))
             if nj is None or _is_column_share(tbl.rows, nj, pj):
                 continue
             for row in tbl.rows:
