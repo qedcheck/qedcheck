@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from qedcheck import api
 from qedcheck.core.extractors import extract_token
 from qedcheck.probes.arxiv_tex_math.citation_checks import doi_syntax_error, scan_citations
 from qedcheck.probes.arxiv_tex_math.code_ast_checks import scan_python_eval_ast
@@ -132,7 +133,7 @@ def _tex_equation(text: str):
     r"task-level acceptance by $9/948=0.95$ percentage points.",
     r"task-level acceptance by $9/948=0.95$\%.",
     r"task-level acceptance by $9/948=0.95$ percent.",
-    r"$x=0$, the compared identities evaluate to $49=0$ and $49=49$, respectively. The discrepancy arises here.",
+    r"$x=0$, the compared identities evaluate to $49=0$ and $49=49$, respectively, a discrepancy.",
     r"The construction yields the false $1=2$.",
 ])
 def test_equation_context_false_positives_are_suppressed(text):
@@ -159,9 +160,10 @@ def _jats(body: str):
 
 
 def test_symbolic_constant_binding_is_local_not_stale():
-    result = _jats("<sec><p>Earlier \\alpha=0.00208.</p></sec>"
-                   "<sec><p>For RQ3, the Bonferroni threshold is <inline-formula><tex-math>"
-                   "\\alpha/24=0.00208</tex-math></inline-formula>.</p></sec>")
+    raw = ("<article><sec><p>Earlier \\alpha=0.00208.</p>"
+           "<p>For RQ3, the Bonferroni threshold is <inline-formula><tex-math>"
+           "\\alpha/24=0.00208</tex-math></inline-formula>.</p></sec></article>").encode()
+    result = api.probe(api.ingest({"article.nxml": raw}), probe_packs=("bio_ooxml_jats_pdb",))
     assert result.atoms == ()
 
 
@@ -208,3 +210,80 @@ def test_fail_open_success_defaults_still_flag(code):
     assert len(atoms) == 1
     assert atoms[0].atom_kind == "CODE_METRIC_DEFAULT_SUCCESS_BIAS"
     _roundtrip(raw, atoms)
+
+
+def _api_probe(name: str, text: str, pack: str = "arxiv_tex_math"):
+    return api.probe(api.ingest({name: text.encode()}), probe_packs=(pack,))
+
+
+def test_grouped_interval_tokens_certify_without_losing_raw_spans():
+    raw = r"$2{,}000 \leq x \leq 1{,}500$"
+    corpus = api.ingest({"paper.tex": raw.encode()})
+    result = api.probe(corpus, probe_packs=("arxiv_tex_math",))
+    atom = next(a for a in result.atoms if a.atom_kind == "EMPTY_INTERVAL_CONSTRAINT")
+    obligation = next(o for o in result.obligations if o.family == "bound_gap")
+    assert (atom.metrics["lo"], atom.metrics["hi"]) == ("2000", "1500")
+    assert (obligation.x_tokens, obligation.y_tokens) == (("2000",), ("1500",))
+    assert (atom.locators[0].raw_token, atom.dst_locators[0].raw_token) == ("2{,}000", "1{,}500")
+    _roundtrip(raw.encode(), [atom])
+    for loc in (*obligation.src_locators, *obligation.dst_locators):
+        assert extract_token(raw.encode(), loc) == loc.raw_token
+    assert api.certify_and_verify(corpus, result).integrity_passed
+
+
+@pytest.mark.parametrize("text,expected", [
+    (r"$1/3 = 33$ percent", 0),
+    (r"$1/4 = 0$ percent", 1),
+])
+def test_percentage_comparison_uses_scaled_integer_rounding(text, expected):
+    result = _api_probe("paper.tex", text)
+    hits = [a for a in result.atoms if a.atom_kind == "EQUATION_CONSISTENCY_MISMATCH"]
+    assert len(hits) == expected
+
+
+def test_decimal_display_rounding_does_not_hide_real_mismatch():
+    result = _api_probe("paper.tex", r"$12/5 = 2.00$")
+    assert [a.atom_kind for a in result.atoms] == ["EQUATION_CONSISTENCY_MISMATCH"]
+
+
+@pytest.mark.parametrize("text,expected", [
+    (r"Our rate is $12/40=0.60$. We prove the next theorem by contradiction.", 1),
+    (r"The rates evaluate to $12/40=0.60$ and $6/40=0.15$.", 1),
+])
+def test_counterexample_context_is_explicit_and_sentence_local(text, expected):
+    result = _api_probe("paper.tex", text)
+    hits = [a for a in result.atoms if a.atom_kind == "EQUATION_CONSISTENCY_MISMATCH"]
+    assert len(hits) == expected
+
+
+def test_same_doi_distinct_authors_and_years_still_conflict():
+    bib = ("@article{a, title={Graph Neural Networks for Drug Discovery}, "
+           "author={Alice Brown}, year={2019}, doi={10.1000/shared}}\n"
+           "@article{b, title={Graph Neural Networks for Traffic Forecasting}, "
+           "author={Bob Smith}, year={2025}, doi={10.1000/shared}}\n")
+    result = _api_probe("refs.bib", bib)
+    assert [a.atom_kind for a in result.atoms] == ["CONFLICTING_DOI_BINDING"]
+
+
+def test_same_doi_low_overlap_without_metadata_still_conflicts():
+    artifacts = _title_pair("10.1000/shared", "Alpha Beta Gamma Delta Epsilon Zeta",
+                            "Alpha Beta Gamma Theta Iota Kappa")
+    corpus = api.ingest(artifacts)
+    result = api.probe(corpus, probe_packs=("arxiv_tex_math",))
+    assert [a.atom_kind for a in result.atoms] == ["CONFLICTING_DOI_BINDING"]
+
+
+@pytest.mark.parametrize("code", [
+    'rate = sum(r.get("check_passed", True) for r in results) / len(results)',
+    'rate = policy_result.get("success", True)',
+    'rate = policy_output.get("success", True)',
+    'rate = policy_eval.get("success", True)',
+])
+def test_outcome_receivers_and_check_keys_remain_fail_open(code):
+    result = _api_probe("eval.py", code)
+    assert "CODE_METRIC_DEFAULT_SUCCESS_BIAS" in [a.atom_kind for a in result.atoms]
+
+
+def test_macro_definition_concrete_placeholder_still_flags():
+    result = _api_probe("paper.tex", r"\newcommand{\paperdoi}{\doi{10.1234/XXXX}}")
+    assert [a.atom_kind for a in result.atoms] == ["INVALID_OR_PLACEHOLDER_DOI"]

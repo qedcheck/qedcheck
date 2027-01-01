@@ -50,7 +50,8 @@ def _claim_pair(
     src_locs: tuple[SourceLocator, ...], dst_locs: tuple[SourceLocator, ...],
     eps_str: str, bounds: Any, metrics: dict[str, Any], payload: dict[str, Any],
 ) -> tuple[EvidenceAtom, FormalObligation]:
-    x_toks, y_toks = tuple(l.raw_token for l in src_locs), tuple(l.raw_token for l in dst_locs)
+    x_toks = tuple(l.raw_token.replace("{,}", "").replace(r"\,", "") for l in src_locs)
+    y_toks = tuple(l.raw_token.replace("{,}", "").replace(r"\,", "") for l in dst_locs)
     return (EvidenceAtom(claim_id, atom_kind, _T5, src_locs, dst_locs, metrics=metrics, basis="fact", payload={"claim_id": claim_id, "family": family, **payload}),
             FormalObligation(f"{claim_id}:{family}", family, series, src_locs, dst_locs, x_toks, y_toks, eps_str=eps_str, bounds=bounds, claim_id=claim_id, comparability_status="ESTABLISHED"))
 
@@ -110,13 +111,14 @@ def scan_empty_interval_bounds(rel_path: str, raw_bytes: bytes) -> tuple[list[Ev
                 if not (va > vb if is_le else va < vb): continue
                 lo_g, hi_g = ("a", "b") if is_le else ("b", "a")
                 lo_tok, hi_tok, var_txt = m.group(lo_g), m.group(hi_g), m.group("var").strip()
+                lo_num, hi_num = (m.group(g).replace("{,}", "").replace(r"\,", "") for g in (lo_g, hi_g))
                 atom_id, skey = "ivgap-" + _atom_hash(rel_path, line_no, m.start(lo_g), m.start(hi_g)), f"{rel_path}:L{line_no}:interval"
                 atom, ob = _claim_pair(
                     atom_id, "bound_gap", "EMPTY_INTERVAL_CONSTRAINT", skey,
                     (_make_tex_locator(rel_path, raw_bytes, line_no, m.start(lo_g), m.end(lo_g), lo_tok, skey),),
                     (_make_tex_locator(rel_path, raw_bytes, line_no, m.start(hi_g), m.end(hi_g), hi_tok, skey),), "0", (),
-                    {"lo": lo_tok, "hi": hi_tok, "var": var_txt, "line": line_no},
-                    {"rel_path": rel_path, "lo_token": lo_tok, "hi_token": hi_tok, "var": var_txt})
+                    {"lo": lo_num, "hi": hi_num, "var": var_txt, "line": line_no},
+                    {"rel_path": rel_path, "lo_token": lo_num, "hi_token": hi_num, "var": var_txt})
                 atoms.append(atom); obligations.append(ob)
     return atoms, obligations
 

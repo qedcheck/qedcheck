@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 import http.client, json, re, unicodedata, urllib.error, urllib.parse, urllib.request
 from ...core.neutrality import check_lexical_neutrality
 from ...core.schema import EvidenceAtom, ForensicTier, SourceLocator
-from ...text_guards import _canonical_title_tokens, _same_title_variant as same_title_variant
+from ...text_guards import canonical_title_tokens as _canonical_title_tokens, same_title_variant
 
 def canonical_title_tokens(text: Any) -> tuple[str, ...]: return _canonical_title_tokens(text)
 
@@ -244,7 +244,6 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
                 lines, cur_key, skip_env = raw.decode("utf-8", errors="strict").splitlines(), "", ""
                 for lno, raw_line in enumerate(lines, 1):
                     clean = _strip_tex_comment_keep_url(raw_line)
-                    if re.search(r"\\(?:providecommand|newcommand|renewcommand|def)\b", clean): continue
                     if skip_env:
                         if f"\\end{{{skip_env}}}" in clean: skip_env = ""
                         continue
@@ -264,7 +263,7 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
                             if cand and (norm := normalize_doi(cand)) not in seen_line:
                                 seen_line.add(norm); citations.append((rel_path, raw, lines, lno, cur_key, cand, "", [], None))
         except (UnicodeDecodeError, ValueError) as exc: atoms.append(_obs(rel_path, exc))
-    by_doi_titles: dict[str, dict[tuple[str, ...], list[tuple[SourceLocator, str, str]]]] = {}
+    by_doi_titles: dict[str, dict[tuple[str, ...], list[tuple[SourceLocator, str, str, frozenset[str], int | None]]]] = {}
     for rel_path, raw, lines, lno, key, raw_doi, title, authors, year in citations:
         err, norm = doi_syntax_error(raw_doi), normalize_doi(raw_doi)
         tok = lines[lno - 1].strip() if 1 <= lno <= len(lines) else ""; loc = SourceLocator(rel_path, rel_path, sha256(raw).hexdigest(), "tex_line_v1", coord=f"L{lno}", series_key=key or norm or f"{rel_path}:L{lno}", raw_token=tok)
@@ -273,8 +272,9 @@ def scan_citations(artifacts: Mapping[str, bytes]) -> list[EvidenceAtom]:
             continue
         if t_toks := canonical_title_tokens(title):
             variants = by_doi_titles.setdefault(norm, {})
-            t_toks = next((old for old in variants if same_title_variant(old, t_toks)), t_toks)
-            variants.setdefault(t_toks, []).append((loc, _safe_text(title), key))
+            names = frozenset(filter(None, (canonical_first_author_surname([a]) for a in authors)))
+            t_toks = next((old for old, entries in variants.items() if any(same_title_variant(old, t_toks, names, year, e[3], e[4]) for e in entries)), t_toks)
+            variants.setdefault(t_toks, []).append((loc, _safe_text(title), key, names, year))
         if not (recs := meta_store.get(norm, ())): continue
         sn = _safe_text(norm)
         if ret_recs := [r for r in recs if r.get("retracted")]:

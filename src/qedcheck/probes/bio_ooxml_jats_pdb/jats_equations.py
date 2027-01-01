@@ -1,7 +1,6 @@
 """Read equation slots from article markup, keeping the original source spans."""
 from bisect import bisect_right
 from dataclasses import replace
-from fractions import Fraction
 from hashlib import sha256
 from html.parser import HTMLParser
 import re
@@ -15,7 +14,7 @@ from ...equation_ast import (
     eval_expr_interval, check_symbolic_equivalence, parse_latex_equation, parse_mathml_equation, scan_latex_equations,
 )
 from ..arxiv_tex_math import _NUMBER, _NAME, _context, _inline_value, _poison_binding, _read_bindings
-from ...text_guards import _equation_local_context as equation_local_context
+from ...text_guards import display_half_ulp, equation_local_context, paragraph_index
 
 def _ground_const(expr):
     """Use the same outward bounds for assignments and subsequent checks."""
@@ -40,6 +39,9 @@ class _Document:
         self.slots, self.bindings = [], {}
 
     def bind(self, scope, name, number):
+        if self.fmt != "latex" and (not scope or not isinstance(scope[-1], tuple) or scope[-1][0] != "p"):
+            if (p := paragraph_index(self.raw, name=name, value=getattr(number, "raw", ""))) is not None:
+                scope = (*scope, ("p", p))
         bindings = self.bindings.setdefault(scope, {})
         # Prose and table readers supply literals. Equation slots supply bounds.
         bounds = eval_expr_interval(number, {})[0] if isinstance(number, RatConst) else number
@@ -47,11 +49,12 @@ class _Document:
             bindings[name] = None
         elif (values := bindings.setdefault(name, set())) is not None:
             values.add(bounds)
-        if scope and isinstance(scope[-1], tuple) and name.casefold() not in _GREEK_CONSTANTS: self.bind(scope[:-1], name, number)
+        if scope and isinstance(scope[-1], tuple) and scope[-1][0] != "p" and name.casefold() not in _GREEK_CONSTANTS: self.bind(scope[:-1], name, number)
 
     def record(self, scope, parsed, anchor, line, coord, skip=""):
         loc = SourceLocator(self.path, self.path, self.sha, "tex_line_v1", coord=coord,
                             series_key=f"equation-{len(self.slots)+1}", raw_token=anchor)
+        if self.fmt != "latex" and (p := paragraph_index(self.raw, loc.coord)) is not None and (not scope or not isinstance(scope[-1], tuple) or scope[-1][0] != "p"): scope = (*scope, ("p", p))
         counterexample, _ = equation_local_context(self.raw, loc.coord)
         if counterexample: skip = "reductio_context"
         assignment = False
@@ -73,7 +76,10 @@ class _Document:
 
     def _environment(self, scope):
         env = {}
-        for key in ((), *(scope[:i] for i in range(1, len(scope)+1))):
+        base = [(), *(scope[:i] for i in range(1, len(scope)+1))]
+        local = bool(scope and isinstance(scope[-1], tuple) and scope[-1][0] == "p")
+        keys = base if local else [k for k in self.bindings if k and isinstance(k[-1], tuple) and k[-1][0] == "p" and k[:-1] in base] + base
+        for key in keys:
             for name, values in self.bindings.get(key, {}).items():
                 if not values or len(values) != 1:
                     env.pop(name, None)
@@ -95,12 +101,12 @@ class _Document:
                 scopes[scope] = self._environment(scope)
             left, right = (eval_expr_interval(t, scopes[scope])[0] for t in (eq.lhs, eq.rhs))
             _, percentage = equation_local_context(self.raw, entry.locator.coord)
-            if percentage and left is not None and right is not None:
-                scaled = (100 * left[0], 100 * left[1])
-                if not (scaled[1] < right[0] or right[1] < scaled[0]): continue
-            if left is not None and right is not None and isinstance(eq.rhs, RatConst) and eq.rhs.value.denominator == 1 and _fractional(eq.lhs):
-                right = (right[0] - Fraction(1, 2), right[1] + Fraction(1, 2))
-            if left is None or right is None or not (left[1] < right[0] or right[1] < left[0]):
+            if left is None or right is None: continue
+            if percentage: left = (100 * left[0], 100 * left[1])
+            rhs_raw = eq.rhs.raw if isinstance(eq.rhs, RatConst) else ""
+            if rhs_raw and _fractional(eq.lhs) and (half := display_half_ulp(rhs_raw)):
+                right = (right[0] - half, right[1] + half)
+            if not (left[1] < right[0] or right[1] < left[0]):
                 continue
             if check_symbolic_equivalence(eq.lhs, eq.rhs)[0] is True:
                 continue
@@ -219,8 +225,7 @@ class _Markup(HTMLParser):
     def handle_data(self, data):
         self.tree.data(data)
 
-def _content(node):
-    return "".join(node.itertext()).strip()
+def _content(node): return "".join(node.itertext()).strip()
 
 _METADATA = {"label", "caption", "title", "attrib", "object-id", "alt-text"}
 
@@ -332,19 +337,14 @@ def _scan(path, raw, fmt):
         stack.extend((child, scope) for child in reversed(node))
     return doc.result()
 
-def scan_jats_xml_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
-    return _scan(rel_path, raw_bytes, "jats")
+def scan_jats_xml_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult: return _scan(rel_path, raw_bytes, "jats")
 
-def scan_tei_xml_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
-    return _scan(rel_path, raw_bytes, "tei")
+def scan_tei_xml_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult: return _scan(rel_path, raw_bytes, "tei")
 
-def scan_ar5iv_html_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
-    return _scan(rel_path, raw_bytes, "ar5iv")
+def scan_ar5iv_html_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult: return _scan(rel_path, raw_bytes, "ar5iv")
 
 def scan_document_equations(rel_path: str, raw_bytes: bytes) -> EquationScanResult:
     name = rel_path.lower()
-    if name.endswith(".tex"):
-        return scan_latex_equations(rel_path, raw_bytes)
-    if name.endswith((".html", ".htm")):
-        return scan_ar5iv_html_equations(rel_path, raw_bytes)
+    if name.endswith(".tex"): return scan_latex_equations(rel_path, raw_bytes)
+    if name.endswith((".html", ".htm")): return scan_ar5iv_html_equations(rel_path, raw_bytes)
     return _scan(rel_path, raw_bytes, "xml")

@@ -26,6 +26,7 @@ def safe(name):
     return name
 def _norm(text):
     return re.sub(r"\s+", " ", text).strip()
+def _numeric(text): return text.replace("{,}", "").replace(r"\,", "")
 def strip_lean_comments(text):
     out, i, n, depth = [], 0, len(text), 0
     while i < n:
@@ -246,7 +247,8 @@ def read_bundle(root):
         if ob["obligation_id"] in ob_scales: require(ob_scales[ob["obligation_id"]] == ob_power, "Obligation scale map mismatch")
         ob_by_thm[ob["theorem_name"]] = (ob, ob_scale)
         src, dst = [raw_locator_token(l, "Obligation") for l in ob["src_locators"]], [raw_locator_token(l, "Obligation") for l in ob["dst_locators"]]
-        require(src == list(ob["x_tokens"]) and dst == list(ob["y_tokens"]), "Obligation token/locator parity mismatch")
+        proof_src, proof_dst = [[_numeric(t) for t in tokens] for tokens in (src, dst)]
+        require(proof_src == list(ob["x_tokens"]) and proof_dst == list(ob["y_tokens"]), "Obligation token/locator parity mismatch")
         ax_locs = ob.get("axis_locators") or []
         if ob["family"] == "clip":
             b = ob.get("bounds")
@@ -257,14 +259,14 @@ def read_bundle(root):
             for l in ax_locs: raw_locator_token(l, "Axis")
         prop, body = theorem_parts(clean_instances, ob["theorem_name"])
         require(prop == _norm(ob["expected_prop"]), "Obligation theorem proposition mismatch")
-        verify_obligation_proof(ob, src, dst, prop, body, ob_scale, cert_by_id)
+        verify_obligation_proof(ob, proof_src, proof_dst, prop, body, ob_scale, cert_by_id)
     require({ob["theorem_name"] for ob in obligations if ob["family"] == "affine"} == set(cert_by_id), "Affine inventory mismatch")
     for cert in certs:
         exact_certificate(cert)
         _, cert_scale = ob_by_thm[cert["cert_id"]]
         require(len(cert["locators"]) == len(cert["dst_locators"]) == 3, "Certificate needs 3 locators")
         src, dst = [raw_locator_token(l, "Certificate") for l in cert["locators"]], [raw_locator_token(l, "Certificate") for l in cert["dst_locators"]]
-        require(src == list(cert["x_tokens"]) and dst == list(cert["y_tokens"]), "Certificate token parity mismatch")
+        require([_numeric(t) for t in src] == list(cert["x_tokens"]) and [_numeric(t) for t in dst] == list(cert["y_tokens"]), "Certificate token parity mismatch")
         xs_s, ys_s, e_s = [lean_int(t, cert_scale) for t in cert["x_tokens"]], [lean_int(t, cert_scale) for t in cert["y_tokens"]], lean_int(cert["eps"], cert_scale)
         prop, body = theorem_parts(clean_instances, cert["cert_id"])
         b_terms = [c for x, y in zip(xs_s, ys_s) for c in (f"-(D * {e_s}) ≤ D * {y} - (A * {x} + B * {cert_scale})", f"D * {y} - (A * {x} + B * {cert_scale}) ≤ D * {e_s}")]
