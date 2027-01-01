@@ -37,7 +37,7 @@ qedcheck check examples/demo/stats.tex
 Example terminal output on `examples/demo/stats.tex` (containing a denominator mismatch `91.49%` under `N = 52`, a mean GRIM mismatch, a Statcheck p-value conflict, and a table total mismatch):
 
 ```text
-qedcheck 0.1.6 - 1 file(s) inspected (arxiv_tex_math) in 0.01s
+qedcheck 0.1.7 - 1 file(s) inspected (arxiv_tex_math) in 0.01s
 
   x stats.tex:L4@20:22  [GRIM_MEAN_INCONSISTENCY]  Mean 3.45 has no integer sum for N=12 (tolerance +/-1/200)
   x stats.tex:L9@12:16  [TABLE_MARGINAL_SUM_DISCREPANCY]  Recomputed sum 30 differs from reported 35 (tol +/-3/20)
@@ -104,7 +104,7 @@ permissions:
 
 steps:
   - uses: actions/checkout@v4
-  - uses: qedcheck/qedcheck@v0.1.6
+  - uses: qedcheck/qedcheck@v0.1.7
     with:
       input-path: "paper"
       extract-pdf: "auto"

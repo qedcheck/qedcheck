@@ -2,6 +2,13 @@
 
 All notable changes to `qedcheck` are documented in this file.
 
+## [0.1.7] - 2027-01-01
+
+### Fixed
+- **LaTeX table syntax, multi-panel & hierarchy hardening** (`tex_table_syntax.py`, `table_stats_checks.py`): fixed `_TEX_WRAP_RE` alternation shadowing on `\textit{...}` and added `\uline`, brace-balanced `\phantom`/`\hphantom`/`\vphantom` padding stripping, math-mode unary minus around `\pm` (`$-12.3$ $\pm$ 3.6`), and trailing footnote markers (`1$^*$`, `51.5$^\dagger$`, `1024$^{a}$`) while protecting symbolic mathematical powers (`$2^k$`); partitioned multi-panel tables across consecutive summary rows with deduplicated percentage checks; added verified `\quad`/`\hspace` parent-child row hierarchy collapse (both counts and percentages) and exact `Fraction` paired-count rounding reconciliation for `99%`/`101%` percentage sums; fixed `_Cell.coord` crash and quadratic CSV locator lookups; added Unicode/LaTeX scientific notation `$p<10^{-k}$`, multi-`n` GRIM pairing, and inline-cell CI pairing.
+- **Citations, equations, intervals, prose CI & AST guards**: hardened `INVALID_OR_PLACEHOLDER_DOI`, `CONFLICTING_DOI_BINDING`, braced-thousands intervals (`1{,}500`), paragraph-scoped equation bindings with integer half-ULP and post-equation reductio phrasing (`which is false`), hyphenated/attached model-name digit masking (`GPT-5`) in prose CI containment while retaining unbracketed CI inversions, and config/option fail-closed guards for `CODE_METRIC_DEFAULT_SUCCESS_BIAS`.
+- **GitHub Action & online fetch defaults**: auto-installed `[bio]` extras for `.xlsx`/`.xlsm` workbooks in `action.yml`, exposed optional `online` and `mailto` inputs, and removed hardcoded `until_date` and placeholder email defaults in `fetch_official.py` / `fetch_transport.py`.
+
 ## [0.1.6] - 2026-12-30
 
 ### Added

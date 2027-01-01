@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -49,11 +50,35 @@ def _write_exec(path: Path, body: str) -> Path:
     return path
 
 
+def _find_working_bash() -> str | None:
+    candidates = [shutil.which("bash")]
+    if os.name == "nt":
+        candidates.extend([
+            "C:/Program Files/Git/bin/bash.exe",
+            "C:/Program Files/Git/usr/bin/bash.exe",
+        ])
+    seen = set()
+    for cand in candidates:
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        try:
+            proc = subprocess.run([cand, "-c", "true"], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0:
+            return cand
+    return None
+
+
 def test_action_yml_inputs_and_install_extras_matrix(tmp_path: Path):
     action_text = ACTION_YML.read_text(encoding="utf-8")
     assert re.search(r'(?ms)^  online:\n(?:    [^\n]+\n)*?    default: "false"$', action_text)
     assert re.search(r'(?ms)^  mailto:\n(?:    [^\n]+\n)*?    default: ""$', action_text)
 
+    bash = _find_working_bash()
+    if bash is None:
+        pytest.skip("working POSIX bash unavailable on this host")
     install_script = _extract_action_step_script("Install qedcheck")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -92,11 +117,23 @@ def test_action_yml_inputs_and_install_extras_matrix(tmp_path: Path):
     (both_dir / "paper.pdf").write_bytes(b"%PDF-1.4\n")
     (both_dir / "supp.xlsm").write_bytes(b"PK\x03\x04")
     both_alias = tmp_path / "both_alias"
-    both_alias.symlink_to(both_dir, target_is_directory=True)
+    both_alias_case = []
+    try:
+        both_alias.symlink_to(both_dir, target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        both_alias_case.append((both_alias, "auto", "/act[pdf,bio]"))
     inner_link_dir = tmp_path / "inner_link_dir"
     inner_link_dir.mkdir()
     (inner_link_dir / "paper.tex").write_text("hi\n", encoding="utf-8")
-    (inner_link_dir / "linked_sub").symlink_to(both_dir, target_is_directory=True)
+    inner_link_case = []
+    try:
+        (inner_link_dir / "linked_sub").symlink_to(both_dir, target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        inner_link_case.append((inner_link_dir, "auto", "/act"))
 
     cases = [
         (tex_only, "auto", "/act"),
@@ -104,7 +141,7 @@ def test_action_yml_inputs_and_install_extras_matrix(tmp_path: Path):
         (tex_only, "true", "/act[pdf]"),
         (pruned_dir, "auto", "/act"),
         (pruned_dir / "manuscript.bundle", "auto", "/act[pdf,bio]"),
-        (inner_link_dir, "auto", "/act"),
+        *inner_link_case,
         (pdf_dir, "auto", "/act[pdf]"),
         (pdf_dir / "nested" / "paper.PDF", "auto", "/act[pdf]"),
         (pdf_dir, "false", "/act"),
@@ -112,14 +149,16 @@ def test_action_yml_inputs_and_install_extras_matrix(tmp_path: Path):
         (xlsx_dir / "a" / "b" / "c" / "d" / "source_data.xlsx", "auto", "/act[bio]"),
         (xlsm_file, "auto", "/act[bio]"),
         (both_dir, "auto", "/act[pdf,bio]"),
-        (both_alias, "auto", "/act[pdf,bio]"),
+        *both_alias_case,
         (both_dir, "false", "/act[bio]"),
     ]
     env_base = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "ACTION_PATH": "/act"}
+    if os.name == "nt":
+        env_base["MSYS2_ARG_CONV_EXCL"] = "*"
     for input_path, extract_pdf, expected_spec in cases:
         log_file.unlink(missing_ok=True)
         proc = subprocess.run(
-            ["bash", "-c", install_script],
+            [bash, "-c", install_script],
             env={**env_base, "INPUT_PATH": str(input_path), "EXTRACT_PDF": extract_pdf},
             capture_output=True, text=True, check=False,
         )
@@ -128,6 +167,9 @@ def test_action_yml_inputs_and_install_extras_matrix(tmp_path: Path):
 
 
 def test_action_yml_run_step_passes_online_and_mailto_with_env_fallback(tmp_path: Path):
+    bash = _find_working_bash()
+    if bash is None:
+        pytest.skip("working POSIX bash unavailable on this host")
     run_script = _extract_action_step_script("Run qedcheck check")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -153,7 +195,7 @@ def test_action_yml_run_step_passes_online_and_mailto_with_env_fallback(tmp_path
         })
         if env_mailto is not None:
             env["QEDCHECK_MAILTO"] = env_mailto
-        proc = subprocess.run(["bash", "-c", run_script], env=env, capture_output=True, text=True, check=False)
+        proc = subprocess.run([bash, "-c", run_script], env=env, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         rec = json.loads(argv_log.read_text(encoding="utf-8"))
         return rec["argv"], rec["env_mailto"]
@@ -343,7 +385,7 @@ def test_source_hygiene_docs_version_alignment_and_red_lines():
         txt = raw.decode("utf-8")
         assert len(txt.splitlines()) <= 350 and "audit@example.org" not in txt and "2026-12-15" not in txt, rel
 
-    assert __version__ == "0.1.6"
+    assert __version__ == "0.1.7"
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"qedcheck {__version__} - 1 file(s) inspected" in readme
     assert f"uses: qedcheck/qedcheck@v{__version__}" in readme

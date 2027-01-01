@@ -19,7 +19,7 @@ import urllib.request
 from qedcheck import certify_and_verify, ingest, probe
 from qedcheck.core.neutrality import check_lexical_neutrality
 
-_BENCH_UA = "qedcheck-benchmark/0.1.6 (+https://github.com/qedcheck/qedcheck)"
+_BENCH_UA = "qedcheck-benchmark/0.1.7 (+https://github.com/qedcheck/qedcheck)"
 _FETCH_EXTS = (".tex", ".bib", ".csv", ".eps", ".pdf")
 _MAX_FETCH_BYTES = 25 * 1024 * 1024
 _MAX_TAR_MEMBERS = 500
