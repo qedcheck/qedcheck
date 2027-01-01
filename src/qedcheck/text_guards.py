@@ -53,6 +53,7 @@ _CLICK_POST_RE = re.compile(r"^\s*(?i:(?:icon|button|key|for\s+help\b))")
 _DOI_TITLE_TOKEN = re.compile(r"[^\s.,\x3b:!?\"'()\[\]_\-\u2010\u2011\u2012\u2013\u2014\u2212]+", re.UNICODE)
 _TITLE_VARIANT_STOP = frozenset({"a", "an", "and", "based", "for", "from", "in", "of", "on", "the", "to", "via", "with"})
 _EQUATION_COUNTEREXAMPLE_RE = re.compile(r"\b(?:discrepanc\w*|contradiction|counterexample|inconsistent|bug)\b|\bfails?\s+to\s+hold\b|\bfalse\s+(?:identity|equality|equation)\b|\byields?\s+(?:the\s+)?false\b", re.I)
+_POST_EQUATION_REDUCTIO_RE = re.compile(r"(?:\b(?:which|this|that)\s+is\s+false\b|,\s*is\s+false\b)(?!\s+(?:positive|negative|alarm|discovery)\b)", re.I)
 _EQUATION_PERCENTAGE_RE = re.compile(r"\s*(?:\\?%|percent(?:age\s+points?)?\b)", re.I)
 _TEX_PERCENTAGE_RE = re.compile(r"\s*(?:\\%|percent(?:age\s+points?)?\b)", re.I)
 _RETROSPECTIVE_RE = re.compile(r"^\s*(?:This|The|Such)\s+(?:discrepancy|contradiction|mismatch|conflict)\b")
@@ -104,7 +105,8 @@ def _equation_local_context(raw: bytes, coord: str, tex: bool = False) -> tuple[
     tail = text[b:b + 240]
     end = _SENTENCE_END_RE.search(tail)
     window = text[lo:b + (end.start() + 1 if end else len(tail))]
-    return bool(_EQUATION_COUNTEREXAMPLE_RE.search(window) or (end and _RETROSPECTIVE_RE.match(tail[end.end():]))), bool((_TEX_PERCENTAGE_RE if tex else _EQUATION_PERCENTAGE_RE).match(tail))
+    post = tail[:end.start() + 1] if end else tail
+    return bool(_EQUATION_COUNTEREXAMPLE_RE.search(window) or _POST_EQUATION_REDUCTIO_RE.search(post) or (end and _RETROSPECTIVE_RE.match(tail[end.end():]))), bool((_TEX_PERCENTAGE_RE if tex else _EQUATION_PERCENTAGE_RE).match(tail))
 
 def _paragraph_index(raw: bytes, coord: str = "", name: str = "", value: str = ""):
     text, _, paragraphs = _source(raw)

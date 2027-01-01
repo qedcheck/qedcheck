@@ -8,6 +8,7 @@ from ...core.obligations import compute_decimal_scale
 from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, SourceLocator
 from ...stats_context import ci_normal_z_declared, is_continuous_grim_header, is_continuous_grim_prose, is_non_arithmetic_mean, scalar_null_beta
 from .table_stats_checks import (_FLOAT_END, _GRIM_M_HDR_RE, _GRIM_N_HDR_RE, _GRIM_UNIT_RE, _INT_N_END, _atom_hash, _dec_places, _header_group, _parse_tables, _strip_tex_comment, _tex_loc)
+from ...tex_table_syntax import _attached_identifier_number
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _CI_NUM_END = r"(?![0-9eE]|\.\d|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])))"
 _PLAIN_NUM_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
@@ -324,7 +325,7 @@ def scan_regression_consistency(rel_path: str, raw_bytes: bytes) -> tuple[list[E
             text = _strip_tex_comment(raw_line) if is_tex else raw_line
             for pat, chk_pfx in ((_PROSE_EST_CI_RE, False), (_PROSE_PAR_CI_RE, True), (_PROSE_CI_RE, False)):
                 for m in pat.finditer(text):
-                    if chk_pfx and _BAD_EST_PFX_RE.search(text[:m.start("est")].rstrip()): continue
+                    reject_est = chk_pfx and (_BAD_EST_PFX_RE.search(text[:m.start("est")].rstrip()) or _attached_identifier_number(text, m.start("est")))
                     lo_tok, hi_tok = m.group("lo"), m.group("hi")
                     loc_lo = _span_loc(rel_path, raw_bytes, file_sha, ln, m.start("lo"), m.end("lo"), lo_tok, f"{rel_path}:L{ln}:ci_lo")
                     loc_hi = _span_loc(rel_path, raw_bytes, file_sha, ln, m.start("hi"), m.end("hi"), hi_tok, f"{rel_path}:L{ln}:ci_hi")
@@ -332,7 +333,7 @@ def scan_regression_consistency(rel_path: str, raw_bytes: bytes) -> tuple[list[E
                     seen_ci.add((loc_lo.coord, loc_hi.coord))
                     lo_u, hi_u = _prose_unit(text, m.start("lo"), m.end("lo")), _prose_unit(text, m.start("hi"), m.end("hi"))
                     est_i = None
-                    if "est" in m.groupdict() and (etok := m.group("est")) is not None and _prose_unit(text, m.start("est"), m.end("est")) == lo_u == hi_u:
+                    if not reject_est and "est" in m.groupdict() and (etok := m.group("est")) is not None and _prose_unit(text, m.start("est"), m.end("est")) == lo_u == hi_u:
                         est_i = (etok, Fraction(etok), _span_loc(rel_path, raw_bytes, file_sha, ln, m.start("est"), m.end("est"), etok, f"{rel_path}:L{ln}:ci_est"))
                     _emit_ci_checks(rel_path, f"L{ln}@{m.start('lo')}", lo_tok, Fraction(lo_tok), loc_lo, hi_tok, Fraction(hi_tok), loc_hi, est_i, None, is_95=False, is_ratio=False, atoms=atoms, obs=obs)
     return atoms, obs
