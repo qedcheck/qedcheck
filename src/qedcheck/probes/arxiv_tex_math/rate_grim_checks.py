@@ -13,7 +13,7 @@ from .table_stats_checks import _GRIM_N_HDR_RE, _INT_N_END, _TOTAL_HDR_RE, _atom
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _EXCL_RE = re.compile(
     r"\b(?:weighted|adjusted|pooled|meta|change|delta|increase|decrease|reduction|improvement|"
-    r"drop|gain|ci|confidence|mean|average|avg|std|sd|se|sem|median|iqr|accuracy|f1|auc|auroc|"
+    r"drop|gain|d?flip|ci|confidence|mean|average|avg|std|sd|se|sem|median|iqr|accuracy|f1|auc|auroc|"
     r"bleu|rouge|recall|precision|ndcg|mrr|nominal|alpha|type[\s-]*i|fpr|fdr|within|agree|"
     r"recovers?|recovery|spread|threshold|upper\s+limit|lower\s+limit|clopper|bound|interval|"
     r"bootstrap|costs?|prices?|revenues?|budgets?|expenses?|expenditures?|spending|fees?|salaries|"
@@ -203,13 +203,15 @@ def scan_rate_grim_inconsistencies(rel_path: str, raw_bytes: bytes) -> list[Evid
             continue
         n_col_set = set(n_cols)
         ncols = max((len(tbl.headers), *(len(r) for r in tbl.rows)), default=0)
+        pct_cols = {j for j in range(ncols) if any(j < len(row) and _extract_pct_tok(row[j]) for row in tbl.rows)}
+        metric_first = len(n_cols) > 1 and all(j > 0 and j - 1 in pct_cols for j in n_cols)
         for pj in range(ncols):
             if pj in n_col_set:
                 continue
             hdr = tbl.headers[pj].text if pj < len(tbl.headers) else ""
             if _EXCL_RE.search(hdr) or _TBL_EXCL_RE.search(hdr):
                 continue
-            nj = max((j for j in n_cols if j < pj), default=(n_cols[0] if len(n_cols) == 1 else None))
+            nj = pj + 1 if metric_first and pj + 1 in n_col_set else max((j for j in n_cols if j < pj), default=(n_cols[0] if len(n_cols) == 1 else None))
             if nj is None or _is_column_share(tbl.rows, nj, pj):
                 continue
             for row in tbl.rows:

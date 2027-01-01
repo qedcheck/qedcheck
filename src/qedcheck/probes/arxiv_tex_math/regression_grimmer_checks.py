@@ -1,16 +1,13 @@
-import csv
+import csv, math, re
 from fractions import Fraction
 from hashlib import sha256
 from io import StringIO
-import math
-import re
 from typing import Any, Mapping
 from ...core.extractors import extract_token
 from ...core.obligations import compute_decimal_scale
 from ...core.schema import EvidenceAtom, ForensicTier, FormalObligation, SourceLocator
 from ...stats_context import ci_normal_z_declared, is_continuous_grim_header, is_continuous_grim_prose, is_non_arithmetic_mean, scalar_null_beta
 from .table_stats_checks import (_FLOAT_END, _GRIM_M_HDR_RE, _GRIM_N_HDR_RE, _GRIM_UNIT_RE, _INT_N_END, _atom_hash, _dec_places, _parse_tables, _strip_tex_comment, _tex_loc)
-
 _T5 = ForensicTier.T5_NUMERIC_OR_STRUCTURAL_DISCREPANCY
 _CI_NUM_END = r"(?![0-9eE]|\.\d|(?:\s*\$)?(?:[\s~]|\\[,;! ])*(?:×|\u00b7|\\(?:times|cdot)(?![A-Za-z])))"
 _PLAIN_NUM_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
@@ -27,7 +24,7 @@ _CELL_95CI_RE = re.compile(r"95\s*\\?%\s*(?:c\.?i\.?|confidence\s+interval)", re
 _CI_LO_HDR_RE = re.compile(r"^(?:(?:9[059]%?\s*)?(?:ci[\s_-]*(?:low(?:er)?|min|lb|ll|lo)|lower(?:\s*(?:bound|limit))?[\s_-]*(?:9[059]%?\s*)?(?:ci|limit)?|low[\s_-]+9[059]%?|(?:low|min)[\s_-]+(?:9[059]%?\s*)?ci|lb|lcl|llci))(?:\s*\([^)]*\))?$", re.I)
 _CI_HI_HDR_RE = re.compile(r"^(?:(?:9[059]%?\s*)?(?:ci[\s_-]*(?:upp(?:er)?|high|max|ub|ul|hi)|upper(?:\s*(?:bound|limit))?[\s_-]*(?:9[059]%?\s*)?(?:ci|limit)?|high[\s_-]+9[059]%?|(?:high|max)[\s_-]+(?:9[059]%?\s*)?ci|ub|ucl|ulci))(?:\s*\([^)]*\))?$", re.I)
 _BARE_LU_RE = re.compile(r"^(?:lower|upper)(?:\s*\([^)]*\))?$", re.I)
-_BRK_CI_RE = re.compile(r"(?:(?<![A-Za-z0-9_.])(?P<est>[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\d.%\\])\s*(?:\*+|\^\{[*†‡]+\})?\s*)?[\[(]\s*(?:\\[,;! ]|\$)*\s*(?P<lo>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*(?:,|;|--|to|\u2013)\s*(?:\\[,;! ]|\$)*\s*(?P<hi>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*[\])]")
+_BRK_CI_RE = re.compile(r"(?:(?<![A-Za-z0-9_.])(?P<est>[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\d.%\\])\s*(?:\*+|\^\{[*†‡]+\})?\s*(?:\{?\s*\\(?:scriptsize|footnotesize|small|tiny)\s*)?)?[\[(]\s*(?:\\[,;! ]|\$)*\s*(?P<lo>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*(?:,|;|--|to|\u2013)\s*(?:\\[,;! ]|\$)*\s*(?P<hi>[+-]?\d+(?:\.\d+)?)\s*(?:\$|\\[,;! ])*\s*[\])]\s*\}?")
 _N_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*[Nn]\s*\}}|(?<![A-Za-z0-9_\\])[Nn])\s*\$?\s*[:=]\s*(?P<n>\d+){_INT_N_END}|(?<![A-Za-z0-9_])[Ss]ample\s+[Ss]ize\s*[:=]\s*(?P<n2>\d+){_INT_N_END})"
 _M_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage)\s*\}}|(?<![A-Za-z0-9_\\])(?:[Mm]ean|[Mm]|[Aa]vg\.?|[Aa]verage))\s*\$?\s*[:=]\s*(?P<m>[+-]?\d+\.\d+){_FLOAT_END})"
 _SD_TOK = rf"(?:\$?\s*(?:\\(?:mathrm|text|textit)\s*\{{\s*(?:S\.?D\.?|Std\.?(?:\s*Dev\.?)?|Stdev|s\.?d\.?)\s*\}}|(?<![A-Za-z0-9_\\])(?:SD|S\.D\.|Std\.?(?:\s*Dev\.?)?|Stdev|s\.?d\.?))\s*\$?\s*[:=]\s*(?P<sd>[+-]?\d+\.\d+){_FLOAT_END})"
@@ -196,7 +193,7 @@ def _locate_brk_tokens( rel_path: str, raw_bytes: bytes, file_sha: str, lines: l
         if m := brk_pat.search(txt):
             loc_lo = _span_loc(rel_path, raw_bytes, file_sha, ln, m.start("lo"), m.end("lo"), lo_tok, f"{rel_path}:L{ln}:ci_lo")
             loc_hi = _span_loc(rel_path, raw_bytes, file_sha, ln, m.start("hi"), m.end("hi"), hi_tok, f"{rel_path}:L{ln}:ci_hi")
-            loc_est = _span_loc(rel_path, raw_bytes, file_sha, ln, em.start("e"), em.end("e"), est_tok, f"{rel_path}:L{ln}:ci_est") if est_tok and (em := re.search(rf"(?P<e>{re.escape(est_tok)})\s*(?:\*+|\^\{{\*+\}})?\s*$", txt[:m.start()])) else None
+            loc_est = _span_loc(rel_path, raw_bytes, file_sha, ln, em.start("e"), em.end("e"), est_tok, f"{rel_path}:L{ln}:ci_est") if est_tok and (em := re.search(rf"(?P<e>{re.escape(est_tok)})\s*(?:\*+|\^\{{\*+\}})?\s*(?:\{{\s*\\(?:scriptsize|footnotesize|small|tiny)\s*)?$", txt[:m.start()])) else None
             return loc_lo, loc_hi, loc_est, ln
     return None, None, None, None
 
@@ -208,7 +205,7 @@ def _locate_pm_tokens( rel_path: str, raw_bytes: bytes, file_sha: str, lines: li
         m, ln = ms[0], row_idx + 1
         return (_span_loc(rel_path, raw_bytes, file_sha, ln, m.start("est"), m.end("est"), est_tok, f"{rel_path}:L{ln}:ci_est"),
                 _span_loc(rel_path, raw_bytes, file_sha, ln, m.start("margin"), m.end("margin"), margin_tok, f"{rel_path}:L{ln}:ci_margin"), None)
-    hint_line = next((int(m.group(1)) for c in (cell_loc, *row_cells) if c and (m := re.match(r"L(\d+)@", c.coord))), None)
+    hint_line = next((int(m.group(1)) for c in (cell_loc, *row_cells) if c and (m := re.match(r"L(\d+)@", getattr(getattr(c, "locator", c), "coord", "")))), None)
     col_off = int(m.group(1)) if cell_loc and (m := re.match(r"L\d+@(\d+):", cell_loc.coord)) else 0
     for ln in ([hint_line] if hint_line else range(line_cursor[0], len(lines) + 1)):
         txt = _strip_tex_comment(lines[ln - 1])
@@ -288,6 +285,9 @@ def scan_regression_consistency(rel_path: str, raw_bytes: bytes) -> tuple[list[E
                 if found_ln is not None: matched_ln = found_ln
                 est_i, se_i, is_rat = _pick_est_se(cj)
                 if emb_est is not None: est_i = (emb_est, Fraction(emb_est), loc_emb)
+                else:
+                    pj = next((p for p in pt_cols if abs(p - cj) == 1 and p < len(row) and row[p].val is not None and row[p].raw_token and not row[p].had_pct and not row[p].had_dollar), None)
+                    est_i = (row[pj].raw_token, row[pj].val, row[pj].locator) if pj is not None else None
                 is_95 = "95" in hdrs[cj].text and not any(x in hdrs[cj].text for x in ("90", "80", "99"))
                 _emit_ci_checks(rel_path, f"t{t_idx}r{r_idx}c{cj}", lo_tok, Fraction(lo_tok), loc_lo, hi_tok, Fraction(hi_tok), loc_hi, est_i, se_i, is_95=is_95, is_ratio=is_rat, atoms=atoms, obs=obs)
             for cj in range(len(row)):
