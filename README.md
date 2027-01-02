@@ -133,6 +133,7 @@ qedcheck check-pack --pack module:Class
 
 ## Extend & Contribute
 
+- Use QEDCheck from AI coding assistants (Claude Code, Codex, Cursor, Antigravity): [SKILL.md](SKILL.md)
 - Write a domain `ProbePack` in plain Python (no Lean 4 or SMT2 required): [examples/minimal_community_pack/pack.py](examples/minimal_community_pack/pack.py)
 - Contributing & false-positive reports: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
 
